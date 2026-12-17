@@ -1,0 +1,215 @@
+# Deploying VFI Pulse to AWS
+
+This runbook takes VFI Pulse from this folder to a live HTTPS site on AWS. It uses:
+
+- one **EC2** instance (Ubuntu 24.04) running Node.js behind Nginx
+- **MongoDB Atlas** for the database
+- a private **S3** bucket for ticket attachments
+
+Plan for about an hour the first time. Every step happens in the AWS / Atlas consoles or over SSH. Nothing here needs AWS keys on your laptop.
+
+```
+Users ──HTTPS──▶ Nginx (EC2) ──▶ Node.js app :4000 (PM2)
+                                     ├──▶ MongoDB Atlas
+                                     └──▶ S3 bucket (via the instance's IAM role)
+```
+
+**What you need before starting:**
+- An AWS account with console access.
+- The MongoDB Atlas connection string.
+- A domain or sub-domain you can point at the server (for example `pulse.vfigroup.org`), with access to its DNS.
+- The name and email of the first Super Admin.
+
+Region: everything below uses **ap-south-1 (Mumbai)**. Keep EC2, S3 and the Atlas cluster in the same region.
+
+---
+
+## 1. S3 bucket for attachments
+
+1. AWS console → **S3** → **Create bucket**.
+2. **Name:** e.g. `vfi-pulse-attachments-prod`. Names are global, so add a suffix if this one is taken.
+3. **Region:** `ap-south-1`.
+4. **Object Ownership:** ACLs disabled.
+5. **Block all public access:** leave **ON**.
+6. **Default encryption:** SSE-S3 (the default).
+7. **Bucket Versioning:** Enable. This lets you recover a file if it is overwritten or deleted.
+8. Create the bucket.
+
+Files are never public. The app checks the user's permission on every download, then hands out a link that expires after 5 minutes.
+
+## 2. IAM role for the server
+
+This gives the EC2 instance access to the bucket without any keys stored on disk.
+
+1. **IAM → Policies → Create policy → JSON.** Paste [deploy/iam-s3-policy.json](deploy/iam-s3-policy.json) and replace `YOUR-BUCKET-NAME` (2 places). Name it `VfiPulseS3Access`.
+2. **IAM → Roles → Create role.** Trusted entity: **AWS service → EC2**. Attach `VfiPulseS3Access` and name the role `VfiPulseEC2Role`.
+
+## 3. Launch the EC2 instance
+
+1. **EC2 → Launch instance.**
+2. **Name:** `vfi-pulse-prod`.
+3. **AMI:** Ubuntu Server 24.04 LTS (64-bit x86).
+4. **Instance type:** `t3.small` (2 GB RAM). This is enough for a few hundred users. Choose `t3.medium` if you expect heavy use.
+5. **Key pair:** create one, e.g. `vfi-pulse`, and download the `.pem` file. Keep it safe.
+6. **Network settings → Create security group** `vfi-pulse-sg` with these inbound rules:
+
+   | Type  | Port | Source                    |
+   | ----- | ---- | ------------------------- |
+   | SSH   | 22   | **My IP** (office IP only) |
+   | HTTP  | 80   | Anywhere (0.0.0.0/0)      |
+   | HTTPS | 443  | Anywhere (0.0.0.0/0)      |
+
+7. **Storage:** 20 GB gp3.
+8. **Advanced details → IAM instance profile:** `VfiPulseEC2Role`.
+9. Launch the instance.
+10. **Elastic IP:** EC2 → Elastic IPs → Allocate, then **Associate** it with the instance. This gives the server a fixed address.
+
+## 4. MongoDB Atlas
+
+1. Atlas → **Network Access → Add IP address**. Add the **Elastic IP** from step 3 (`x.x.x.x/32`).
+2. Atlas → **Database Access**. Create a database user, e.g. `vfi_pulse_app`, with the **readWrite** role on the `vfi_pulse` database.
+3. Copy the connection string and set the database name `vfi_pulse` in it:
+   `mongodb+srv://vfi_pulse_app:<password>@<cluster>.mongodb.net/vfi_pulse?retryWrites=true&w=majority`
+4. Recommended: turn on **Cloud Backup** for daily snapshots on M10 or larger clusters.
+
+## 5. DNS
+
+At your DNS provider, add an **A record**:
+
+| Name                  | Value      |
+| --------------------- | ---------- |
+| `pulse.vfigroup.org`  | Elastic IP |
+
+Wait until `ping pulse.vfigroup.org` answers from the Elastic IP before step 8.
+
+## 6. Prepare the server (one time)
+
+From the project folder on your Mac:
+
+```bash
+chmod 400 ~/Downloads/vfi-pulse.pem
+scp -i ~/Downloads/vfi-pulse.pem deploy/ec2-setup.sh ubuntu@<ELASTIC_IP>:~
+ssh -i ~/Downloads/vfi-pulse.pem ubuntu@<ELASTIC_IP> 'sudo bash ~/ec2-setup.sh'
+```
+
+This installs Node.js 22, PM2, Nginx, Certbot and automatic security updates. It also creates the `vfi` app user and `/opt/vfi-pulse`, and turns on the firewall.
+
+## 7. Copy the code, configure, start
+
+From your Mac:
+
+```bash
+bash deploy/push-to-server.sh ubuntu@<ELASTIC_IP> ~/Downloads/vfi-pulse.pem
+ssh -i ~/Downloads/vfi-pulse.pem ubuntu@<ELASTIC_IP>
+```
+
+Create the production `.env` on the server:
+
+```bash
+sudo -iu vfi
+cd /opt/vfi-pulse
+cp .env.example .env
+nano .env
+```
+
+Set at least these values:
+
+```dotenv
+NODE_ENV=production
+APP_URL=https://pulse.vfigroup.org
+MONGODB_URI=mongodb+srv://vfi_pulse_app:<password>@<cluster>.mongodb.net/vfi_pulse?retryWrites=true&w=majority
+JWT_SECRET=<output of: node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))">
+STORAGE_DRIVER=s3
+AWS_REGION=ap-south-1
+S3_BUCKET=vfi-pulse-attachments-prod
+TZ=Asia/Kolkata
+SEED_ADMIN_NAME=Full Name
+SEED_ADMIN_EMAIL=admin@vfigroup.org
+```
+
+Then lock the file down:
+
+```bash
+chmod 600 .env
+```
+
+Build, start, and create the first admin:
+
+```bash
+bash deploy/deploy.sh          # npm ci → build → pm2 start → health check
+npm run seed                   # departments + first Super Admin (prints a temporary password)
+```
+
+Copy the **temporary password** that the seed prints. The admin has to change it at first sign-in.
+
+## 8. Nginx and HTTPS
+
+Still on the server:
+
+```bash
+exit                                               # back to the ubuntu user
+sudo cp /opt/vfi-pulse/deploy/nginx.conf /etc/nginx/sites-available/vfi-pulse
+sudo sed -i 's/pulse.example.com/pulse.vfigroup.org/' /etc/nginx/sites-available/vfi-pulse
+sudo ln -sf /etc/nginx/sites-available/vfi-pulse /etc/nginx/sites-enabled/vfi-pulse
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d pulse.vfigroup.org --redirect -m admin@vfigroup.org --agree-tos -n
+```
+
+Certbot installs the certificate, redirects HTTP to HTTPS, and renews the certificate automatically.
+
+## 9. Check it
+
+```bash
+curl https://pulse.vfigroup.org/api/health
+# {"ok":true,"db":true,"storage":true,"driver":"s3",...}
+```
+
+Then confirm in a browser:
+
+1. Open `https://pulse.vfigroup.org` and sign in with the Super Admin email and temporary password, then set a new password.
+2. **Settings → Organisation profile / Departments / Task categories:** confirm the defaults or adjust them.
+3. **Settings → User management → Add employee:** create managers and employees. Each new person gets a temporary password, shown once, to share with them privately.
+4. As a manager, create a task. As the employee, start it, upload a file and submit. As the manager, approve it.
+5. **S3 console:** the uploaded file is under `tickets/…` or `briefs/…`.
+6. Reboot the instance (`sudo reboot`). After a minute the site should be back up on its own.
+
+---
+
+## Updating to a new version
+
+```bash
+bash deploy/push-to-server.sh ubuntu@<ELASTIC_IP> ~/Downloads/vfi-pulse.pem     # from your Mac
+ssh -i ~/Downloads/vfi-pulse.pem ubuntu@<ELASTIC_IP> "sudo -iu vfi bash -c 'cd /opt/vfi-pulse && bash deploy/deploy.sh'"
+```
+
+`pm2 reload` restarts the app in a few seconds. Open browsers reconnect automatically.
+
+## Day-to-day operations
+
+| Task                         | Command (on the server, as `vfi`: `sudo -iu vfi`)                |
+| ---------------------------- | ---------------------------------------------------------------- |
+| Status                       | `pm2 status`                                                     |
+| Live logs                    | `pm2 logs vfi-pulse`                                             |
+| Restart                      | `pm2 restart vfi-pulse`                                          |
+| Health                       | `curl -s localhost:4000/api/health`                              |
+| Reset a forgotten password   | In the app: Settings → User management → Reset password          |
+| Logs on disk                 | `/opt/vfi-pulse/logs/` (rotated daily, 14 kept)                  |
+
+**Backups:**
+- The database is backed up by Atlas Cloud Backup.
+- Attachments are protected by S3 versioning.
+- The server itself holds no data other than `.env`. Keep a copy of `.env` in your password manager.
+
+**Recommended monitoring:**
+- Add a CloudWatch alarm on EC2 `StatusCheckFailed`.
+- Point an uptime check (for example UptimeRobot or Route 53 health checks) at `https://<domain>/api/health`.
+
+## Security checklist
+
+- [ ] SSH (port 22) is limited to the office IP in the security group.
+- [ ] `.env` has `chmod 600`, and `JWT_SECRET` is a fresh random value of at least 32 characters.
+- [ ] S3 bucket has Block Public Access **on**.
+- [ ] Atlas network access lists only the Elastic IP, and the database user has readWrite on `vfi_pulse` only.
+- [ ] HTTPS works and HTTP redirects to it (Certbot `--redirect`).
+- [ ] The first admin has changed the temporary password.
