@@ -161,21 +161,20 @@ The script checks the DNS record, points Nginx at the domain, gets a Let's Encry
 
 ## 9. Email notifications
 
-Email carries task updates, new employees' sign-in details and one-time sign-in codes. It stays off until the server has a mailbox to send from. With Google Workspace:
+Email carries task updates, new employees' sign-in details and one-time sign-in codes. It stays off until `MAIL_DRIVER` is set. Emails go through **Amazon SES**, with no password: the server uses its IAM role.
 
-1. Choose or create the sending mailbox, e.g. `pulse@vfigroup.org`, and turn on **2-Step Verification** for it.
-2. Signed in as that mailbox, open <https://myaccount.google.com/apppasswords> and create an app password named `VFI Pulse`. If the page is unavailable, the Workspace admin has to allow 2-Step Verification first.
+1. **SES (ap-south-1) → Identities:** the sending domain must show **Verified**. `vfigroup.org` already is. For a new domain, create it with Easy DKIM and add the three CNAME records to its DNS.
+2. **IAM → Roles → `VfiPulseEC2Role`:** the inline policy `VfiPulseSendEmail` allows `ses:SendEmail` from `pulse@vfigroup.org` only. To send from another address, change it here and in `MAIL_FROM`.
 3. On the server, as `vfi`, run `nano /opt/vfi-pulse/.env` and set:
 
    ```dotenv
-   SMTP_HOST=smtp.gmail.com
-   SMTP_PORT=587
-   SMTP_USER=pulse@vfigroup.org
-   SMTP_PASS=<the 16-character app password, without spaces>
+   MAIL_DRIVER=ses
    MAIL_FROM="VFI Pulse <pulse@vfigroup.org>"
    ```
 
-4. Run `pm2 restart vfi-pulse`, then assign a test task. **Settings → Notification preferences** shows Email as **On**. If nothing arrives, run `pm2 logs vfi-pulse` and look for "Email not sent".
+4. Run `pm2 restart vfi-pulse`. **Settings → Notification preferences** then shows Email as **On**. If an email does not arrive, run `pm2 logs vfi-pulse` and look for "Email not sent".
+
+**Sandbox limits.** A new SES account only sends to verified addresses and domains, at most 200 emails a day and 1 a second, shared by everything in the AWS account that uses SES. To email anyone, use **SES → Account dashboard → Request production access**. Once the limits go up, raise `MAIL_PER_SECOND`.
 
 ## 10. Check it
 

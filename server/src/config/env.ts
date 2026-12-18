@@ -30,6 +30,8 @@ const schema = z
     LOCAL_UPLOAD_DIR: z.string().default('uploads'),
     AWS_REGION: z.string().default('ap-south-1'),
     S3_BUCKET: z.string().optional(),
+    MAIL_DRIVER: z.enum(['off', 'ses', 'smtp']).default('off'),
+    MAIL_PER_SECOND: z.coerce.number().positive().default(1),
     SMTP_HOST: z.string().optional(),
     SMTP_PORT: z.coerce.number().int().default(587),
     SMTP_USER: z.string().optional(),
@@ -42,8 +44,11 @@ const schema = z
     if (e.STORAGE_DRIVER === 's3' && !e.S3_BUCKET) {
       ctx.addIssue({ code: 'custom', path: ['S3_BUCKET'], message: 'S3_BUCKET is required when STORAGE_DRIVER=s3' });
     }
-    if (e.SMTP_HOST && !e.MAIL_FROM && !e.SMTP_USER) {
-      ctx.addIssue({ code: 'custom', path: ['MAIL_FROM'], message: 'MAIL_FROM (or SMTP_USER) is required when SMTP_HOST is set' });
+    if (e.MAIL_DRIVER !== 'off' && !e.MAIL_FROM) {
+      ctx.addIssue({ code: 'custom', path: ['MAIL_FROM'], message: 'MAIL_FROM is required when MAIL_DRIVER is ses or smtp' });
+    }
+    if (e.MAIL_DRIVER === 'smtp' && !e.SMTP_HOST) {
+      ctx.addIssue({ code: 'custom', path: ['SMTP_HOST'], message: 'SMTP_HOST is required when MAIL_DRIVER=smtp' });
     }
     if (e.NODE_ENV === 'production' && e.JWT_SECRET.length < 32) {
       ctx.addIssue({ code: 'custom', path: ['JWT_SECRET'], message: 'Use a JWT_SECRET of at least 32 characters in production' });

@@ -1,5 +1,7 @@
-// Outgoing email over SMTP (Google Workspace, Amazon SES, …). Off until SMTP_HOST is set.
+// Outgoing email through Amazon SES (signs in with the server's IAM role) or any SMTP server.
+// Off until MAIL_DRIVER is set. Emails go out one at a time, within the provider's rate limit.
 // Sending never blocks or fails the action that triggered it.
+import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import nodemailer from 'nodemailer';
 import { PRIORITY_META } from '@vfi/shared';
 import { env } from '../config/env';
@@ -14,39 +16,91 @@ export interface Mail {
 }
 type Sender = (m: Mail) => Promise<unknown>;
 
-function smtpSender(): Sender | null {
-  if (!env.SMTP_HOST) return null;
-  const transport = nodemailer.createTransport({
-    host: env.SMTP_HOST,
-    port: env.SMTP_PORT,
-    secure: env.SMTP_PORT === 465,
-    requireTLS: env.SMTP_PORT === 587,
-    auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
-    pool: true,
-    maxConnections: 2,
-  });
-  const from = env.MAIL_FROM || `VFI Pulse <${env.SMTP_USER}>`;
-  return (m) => transport.sendMail({ from, ...m });
+function createSender(): Sender | null {
+  const from = env.MAIL_FROM;
+  if (env.MAIL_DRIVER === 'ses') {
+    const ses = new SESv2Client({ region: env.AWS_REGION });
+    const utf8 = (Data: string) => ({ Data, Charset: 'UTF-8' });
+    return (m) =>
+      ses.send(
+        new SendEmailCommand({
+          FromEmailAddress: from,
+          Destination: { ToAddresses: [m.to] },
+          Content: { Simple: { Subject: utf8(m.subject), Body: { Text: utf8(m.text), Html: utf8(m.html) } } },
+        }),
+      );
+  }
+  if (env.MAIL_DRIVER === 'smtp') {
+    const transport = nodemailer.createTransport({
+      host: env.SMTP_HOST,
+      port: env.SMTP_PORT,
+      secure: env.SMTP_PORT === 465,
+      requireTLS: env.SMTP_PORT === 587,
+      auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
+      pool: true,
+      maxConnections: 1,
+    });
+    return (m) => transport.sendMail({ from, ...m });
+  }
+  return null;
 }
 
-let send: Sender | null = smtpSender();
+let send: Sender | null = createSender();
+let gapMs = 1000 / env.MAIL_PER_SECOND;
 export const mailEnabled = () => !!send;
-/** Tests swap in a recorder. */
-export const setMailSender = (s: Sender | null) => {
+/** Tests swap in a recorder, sent without spacing unless a gap is given. */
+export const setMailSender = (s: Sender | null, gap = 0) => {
   send = s;
+  gapMs = gap;
+  queue.length = 0;
 };
 
 const RETRY_AFTER_MS = [5_000, 60_000, 300_000];
+// Trying again cannot fix these: refused address, missing permission, bad request.
+const PERMANENT = new Set(['MessageRejected', 'BadRequestException', 'AccessDeniedException', 'AccessDenied', 'NotFoundException', 'MailFromDomainNotVerifiedException']);
+const isPermanent = (err: unknown) => {
+  const e = err as { name?: string; responseCode?: number };
+  return PERMANENT.has(e?.name ?? '') || (e?.responseCode ?? 0) >= 500;
+};
 
-async function deliver(sender: Sender, m: Mail, attempt = 0): Promise<void> {
+interface Job {
+  mail: Mail;
+  urgent: boolean;
+  attempt: number;
+}
+const queue: Job[] = [];
+let sending = false;
+
+/** Queue an email. Urgent ones (sign-in codes) go ahead of everything that is not urgent. */
+function enqueue(job: Job) {
+  const at = job.urgent ? queue.findIndex((j) => !j.urgent) : -1;
+  if (at >= 0) queue.splice(at, 0, job);
+  else queue.push(job);
+  void drain();
+}
+
+async function drain() {
+  if (sending) return;
+  sending = true;
+  for (let job = queue.shift(); job; job = queue.shift()) {
+    await attemptSend(job);
+    if (gapMs) await new Promise((r) => setTimeout(r, gapMs));
+  }
+  sending = false;
+}
+
+async function attemptSend(job: Job) {
+  if (!send) return;
   try {
-    await sender(m);
+    await send(job.mail);
   } catch (err) {
-    const wait = RETRY_AFTER_MS[attempt];
-    logger.warn({ err, subject: m.subject, attempt: attempt + 1, retrying: wait != null }, 'Email not sent');
-    if (wait != null) setTimeout(() => void deliver(sender, m, attempt + 1), wait).unref();
+    const wait = isPermanent(err) ? undefined : RETRY_AFTER_MS[job.attempt];
+    logger.warn({ err, subject: job.mail.subject, attempt: job.attempt + 1, retrying: wait != null }, 'Email not sent');
+    if (wait != null) setTimeout(() => enqueue({ ...job, attempt: job.attempt + 1 }), wait).unref();
   }
 }
+
+const deliver = (mail: Mail, urgent = false) => enqueue({ mail, urgent, attempt: 0 });
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -114,7 +168,7 @@ export function sendCredentialsMail(to: Recipient, password: string, kind: 'welc
     blocks: [{ rows: [['Email', to.email], ['Password', password]], url: appUrl(), button: 'Sign in' }],
     footer: 'Keep this email private. You can also sign in with a one-time code, and change your password any time in Settings → My profile.',
   });
-  void deliver(send, { to: to.email, subject: welcome ? 'Your VFI Pulse account is ready' : 'Your new VFI Pulse password', ...body });
+  deliver({ to: to.email, subject: welcome ? 'Your VFI Pulse account is ready' : 'Your new VFI Pulse password', ...body });
   return true;
 }
 
@@ -126,7 +180,7 @@ export function sendLoginCodeMail(to: Recipient, code: string, minutes: number) 
     code,
     footer: 'If you did not ask for this code, ignore this email and do not share the code with anyone.',
   });
-  void deliver(send, { to: to.email, subject: 'Your VFI Pulse sign-in code', ...body });
+  deliver({ to: to.email, subject: 'Your VFI Pulse sign-in code', ...body }, true);
 }
 
 interface TicketMail {
@@ -139,8 +193,7 @@ interface TicketMail {
 
 /** Queue one email per recipient about one or more tickets. */
 export async function sendTicketMail({ to, heading, message, note, ticketIds }: TicketMail) {
-  const sender = send;
-  if (!sender) return;
+  if (!send) return;
   try {
     const tickets = await Ticket.find({ _id: { $in: ticketIds } }, { ticketNo: 1, title: 1, priority: 1, dueDate: 1, assigneeId: 1, assignedById: 1 })
       .sort({ ticketNo: 1 })
@@ -162,7 +215,7 @@ export async function sendTicketMail({ to, heading, message, note, ticketIds }: 
     }));
     const subject = oneLine(tickets.length > 1 ? `${heading}: ${tickets[0].title}` : `${heading}: ${tickets[0].title} (${tickets[0].ticketNo})`);
     const footer = 'You can choose which updates you receive in Settings → Notification preferences.';
-    for (const person of to) void deliver(sender, { to: person.email, subject, ...compose(person.name, { heading, message, note, blocks, footer }) });
+    for (const person of to) deliver({ to: person.email, subject, ...compose(person.name, { heading, message, note, blocks, footer }) });
   } catch (err) {
     logger.error({ err, ticketIds }, 'Could not prepare email');
   }

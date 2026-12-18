@@ -9,4 +9,4 @@ process.env.STORAGE_DRIVER = 'local';
 process.env.LOCAL_UPLOAD_DIR = mkdtempSync(join(tmpdir(), 'vfi-uploads-'));
 process.env.DISABLE_JOBS = 'true';
 process.env.TZ = 'Asia/Kolkata';
-process.env.SMTP_HOST = ''; // never send real email from tests
+process.env.MAIL_DRIVER = 'off'; // never send real email from tests

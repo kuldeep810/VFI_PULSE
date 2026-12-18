@@ -2,11 +2,11 @@ import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addDays, toYMD } from '@vfi/shared';
 import { createApp } from '../src/app';
 import { LoginCode, Message, Notification, SettingsModel, Ticket, User } from '../src/db/models';
-import { setMailSender, type Mail } from '../src/services/mail.service';
+import { sendCredentialsMail, setMailSender, type Mail } from '../src/services/mail.service';
 import { runDueDateCheck } from '../src/services/ticket.service';
 
 let mongo: MongoMemoryServer;
@@ -486,6 +486,42 @@ describe('email', () => {
     await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2, ids.emp3] }));
     expect(mails).toHaveLength(4);
     expect(mailsTo('boss')).toEqual(['You assigned 3 tasks: Prepare monthly sales report']);
+  });
+
+  it('sends one at a time, with sign-in codes ahead of task emails', async () => {
+    const order: string[] = [];
+    let active = 0;
+    let overlap = false;
+    const boss = await login('boss');
+    setMailSender(async (m) => {
+      overlap ||= active > 0;
+      active++;
+      await new Promise((r) => setTimeout(r, 60));
+      active--;
+      order.push(m.subject);
+    }, 20);
+    await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2, ids.emp3] }));
+    await requestCode('emp1');
+    await vi.waitFor(() => expect(order).toHaveLength(5), { timeout: 4000 });
+    expect(overlap).toBe(false);
+    expect(order.indexOf('Your VFI Pulse sign-in code')).toBeLessThan(4);
+  });
+
+  it('does not keep retrying an address the provider refuses', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const tries: Record<string, number> = {};
+      setMailSender(async (m) => {
+        tries[m.to] = (tries[m.to] ?? 0) + 1;
+        throw Object.assign(new Error('no'), { name: m.to === 'refused@x.org' ? 'MessageRejected' : 'TooManyRequestsException' });
+      });
+      sendCredentialsMail({ name: 'A', email: 'refused@x.org' }, 'pw', 'welcome');
+      sendCredentialsMail({ name: 'B', email: 'busy@x.org' }, 'pw', 'welcome');
+      await vi.advanceTimersByTimeAsync(400_000);
+      expect(tries).toEqual({ 'refused@x.org': 1, 'busy@x.org': 4 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('never blocks the action when email fails or is switched off', async () => {
