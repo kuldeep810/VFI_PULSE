@@ -1,9 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowRight, Bell, Building2, Check, Flag, Hash, Info, Landmark, Plus, ShieldCheck, Tags, User as UserIcon, Users, X } from 'lucide-react';
+import { ArrowRight, Bell, Check, Flag, Hash, Info, Landmark, ShieldCheck, User as UserIcon, Users, X } from 'lucide-react';
 import {
   formatTicketNo,
-  NOTIFICATION_CHANNELS,
   NOTIFICATION_TYPES,
   PERMISSION_LABELS,
   PERMISSIONS,
@@ -17,15 +16,15 @@ import {
   type User,
 } from '@vfi/shared';
 import { api } from '@/api/client';
-import { useDepartments, useLookup, useSettings, useTickets, useUsers } from '@/api/hooks';
+import { useSettings, useTickets, useUsers } from '@/api/hooks';
 import { useAuth, useMe } from '@/auth/AuthContext';
 import { Avatar, Button, Card, Field, Input, Modal, PageHeader, PriorityBadge, Select, Td, Th } from '@/components/ui';
 import { useRun } from '@/components/ui/toast';
 import { cx } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
-import { PasswordForm } from '@/pages/ChangePassword';
+import { PasswordForm } from '@/components/PasswordForm';
 
-const ROLES: Role[] = ['super_admin', 'manager', 'employee'];
+const ROLES: Role[] = ['super_admin', 'employee'];
 const TIMEZONES = ['Asia/Kolkata', 'Asia/Dubai', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'Asia/Singapore'];
 
 const SECTIONS = [
@@ -33,8 +32,6 @@ const SECTIONS = [
   { key: 'notifications', label: 'Notification preferences', icon: Bell },
   { key: 'users', label: 'User management', icon: Users, admin: true },
   { key: 'roles', label: 'Roles & permissions', icon: ShieldCheck },
-  { key: 'departments', label: 'Department settings', icon: Building2, admin: true },
-  { key: 'categories', label: 'Task categories', icon: Tags, admin: true },
   { key: 'priorities', label: 'Priority settings', icon: Flag, admin: true },
   { key: 'ticket', label: 'Ticket number configuration', icon: Hash, admin: true },
   { key: 'org', label: 'Organisation profile', icon: Landmark, admin: true },
@@ -105,7 +102,7 @@ function ProfileEditModal({ me, onClose }: { me: User; onClose: () => void }) {
         </Field>
         <p className="flex gap-1.5 text-[12px] text-ink-500">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          Email, department, role and designation are managed by your Super Admin.
+          Email, role and designation are managed by an Admin.
         </p>
       </div>
     </Modal>
@@ -114,7 +111,6 @@ function ProfileEditModal({ me, onClose }: { me: User; onClose: () => void }) {
 
 function ProfileSection({ isAdmin }: { isAdmin: boolean }) {
   const me = useMe();
-  const lk = useLookup();
   const [editing, setEditing] = useState(false);
   return (
     <>
@@ -131,7 +127,7 @@ function ProfileSection({ isAdmin }: { isAdmin: boolean }) {
           <div>
             <div className="text-[16px] font-semibold">{me.name}</div>
             <div className="text-[13px] text-ink-500">
-              {me.designation} · {ROLE_LABELS[me.role]}
+              {[me.designation, ROLE_LABELS[me.role]].filter(Boolean).join(' · ')}
             </div>
           </div>
         </div>
@@ -140,8 +136,6 @@ function ProfileSection({ isAdmin }: { isAdmin: boolean }) {
             ['Employee ID', me.empCode],
             ['Email', me.email],
             ['Phone', me.phone || '—'],
-            ['Department', lk.deptName(me.departmentId)],
-            ['Reporting manager', lk.userName(me.managerId)],
             ['Account status', me.status === 'active' ? 'Active' : 'Inactive'],
           ].map(([k, v]) => (
             <div key={k}>
@@ -153,7 +147,7 @@ function ProfileSection({ isAdmin }: { isAdmin: boolean }) {
         {!isAdmin && (
           <p className="mt-5 flex gap-1.5 text-[12px] text-ink-500">
             <Info className="mt-0.5 h-3.5 w-3.5" />
-            Department, role and designation are managed by your Super Admin.
+            Role and designation are managed by an Admin.
           </p>
         )}
       </Card>
@@ -172,6 +166,7 @@ function NotificationsSection() {
   const me = useMe();
   const { setUser } = useAuth();
   const run = useRun();
+  const { emailEnabled } = useSettings();
   const prefs = me.notificationPrefs ?? {};
   const toggle = async (type: NotificationType, enabled: boolean, label: string) => {
     const r = await run(
@@ -185,18 +180,21 @@ function NotificationsSection() {
     <>
       <Card title="Delivery channels" sub="How notifications reach you">
         <ul className="divide-y divide-stone-line">
-          {NOTIFICATION_CHANNELS.map((c) => (
-            <li key={c.key} className="flex items-center gap-3 py-2.5">
+          {[
+            { label: 'In-app', on: true, note: 'Shown in the bell and on the Notifications page.' },
+            { label: 'Email', on: !!emailEnabled, note: emailEnabled ? `Sent to ${me.email}` : 'Not set up on the server yet.' },
+          ].map((c) => (
+            <li key={c.label} className="flex items-center gap-3 py-2.5">
               <div className="flex-1">
                 <div className="text-[13.5px] font-medium">{c.label}</div>
                 <div className="text-[12px] text-ink-500">{c.note}</div>
               </div>
-              <Toggle on={c.enabled} disabled={!c.enabled || c.key === 'in_app'} label={c.label} />
+              <span className={cx('text-[12.5px] font-medium', c.on ? 'text-emerald-700' : 'text-ink-400')}>{c.on ? 'On' : 'Off'}</span>
             </li>
           ))}
         </ul>
       </Card>
-      <Card title="In-app notifications" sub="Choose which events notify you">
+      <Card title="What to notify me about" sub="Applies to both in-app and email">
         <ul className="divide-y divide-stone-line">
           {NOTIFICATION_TYPES.map((n) => (
             <li key={n.key} className="flex items-center gap-3 py-2.5">
@@ -217,12 +215,10 @@ function NotificationsSection() {
 function UsersSection() {
   const me = useMe();
   const users = useUsers();
-  const lk = useLookup();
   const go = useGo();
   const run = useRun();
   const changeRole = (u: User, role: Role) => {
-    const managedDeptIds = role === 'manager' ? (u.managedDeptIds.length ? u.managedDeptIds : [u.departmentId]) : [];
-    void run(() => api.patch(`/users/${u.id}`, { role, managedDeptIds }), { title: 'Role updated', body: `${u.name} → ${ROLE_LABELS[role]}` }, [['users']]);
+    void run(() => api.patch(`/users/${u.id}`, { role }), { title: 'Role updated', body: `${u.name} → ${ROLE_LABELS[role]}` }, [['users']]);
   };
   return (
     <Card
@@ -240,9 +236,7 @@ function UsersSection() {
           <thead>
             <tr>
               <Th>User</Th>
-              <Th>Department</Th>
               <Th>Role</Th>
-              <Th>Authorised scope</Th>
               <Th>Status</Th>
             </tr>
           </thead>
@@ -255,20 +249,16 @@ function UsersSection() {
                     {u.name}
                   </span>
                 </Td>
-                <Td>{lk.deptName(u.departmentId)}</Td>
                 <Td>
                   <div className="w-36">
                     <Select value={u.role} disabled={u.id === me.id} onChange={(e) => changeRole(u, e.target.value as Role)} aria-label={`Role for ${u.name}`}>
-                      {(['employee', 'manager', 'super_admin'] as Role[]).map((r) => (
+                      {(['employee', 'super_admin'] as Role[]).map((r) => (
                         <option key={r} value={r}>
                           {ROLE_LABELS[r]}
                         </option>
                       ))}
                     </Select>
                   </div>
-                </Td>
-                <Td className="text-ink-700">
-                  {u.role === 'super_admin' ? 'All departments' : u.role === 'manager' ? u.managedDeptIds.map((d) => lk.dept(d)?.code).join(', ') : 'Own tasks'}
                 </Td>
                 <Td>{u.status === 'active' ? 'Active' : 'Inactive'}</Td>
               </tr>
@@ -311,93 +301,8 @@ function RolesSection() {
         </table>
       </div>
       <p className="border-t border-stone-line px-4 py-3 text-[12px] text-ink-500">
-        Managers act only within their authorised departments. No one can approve their own submission. Employees cannot set a ticket to Completed.
+        No one can approve their own submission. Employees cannot set a ticket to Completed.
       </p>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------- Departments
-function DepartmentsSection() {
-  const departments = useDepartments();
-  const users = useUsers();
-  const lk = useLookup();
-  const go = useGo();
-  return (
-    <Card
-      title="Department settings"
-      pad={false}
-      action={
-        <Button size="sm" onClick={() => go(paths.departments)}>
-          Manage departments <ArrowRight className="h-3.5 w-3.5" />
-        </Button>
-      }
-    >
-      <div className="scroll-thin overflow-x-auto">
-        <table className="w-full">
-          <thead>
-            <tr>
-              <Th>Code</Th>
-              <Th>Department</Th>
-              <Th>Head</Th>
-              <Th>Authorised managers</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {departments.map((d) => (
-              <tr key={d.id}>
-                <Td className="font-mono text-[12px]">{d.code}</Td>
-                <Td>{d.name}</Td>
-                <Td>{lk.userName(d.headId)}</Td>
-                <Td className="text-ink-700">
-                  {users
-                    .filter((u) => u.role === 'manager' && u.managedDeptIds.includes(d.id))
-                    .map((u) => u.name)
-                    .join(', ') || 'Super Admin only'}
-                </Td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------- Categories
-function CategoriesSection({ settings }: { settings: SettingsT }) {
-  const save = useSaveSettings();
-  const [name, setName] = useState('');
-  const add = async (e: FormEvent) => {
-    e.preventDefault();
-    const n = name.trim();
-    if (!n || settings.categories.some((c) => c.toLowerCase() === n.toLowerCase())) return;
-    if (await save({ categories: [...settings.categories, n] }, 'Category added', n)) setName('');
-  };
-  return (
-    <Card title="Task categories" sub="Shown in Create Task. Existing tickets keep their category.">
-      <div className="flex flex-wrap gap-2">
-        {settings.categories.map((c) => (
-          <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-stone-line bg-ivory-50 py-1 pl-3 pr-1.5 text-[13px]">
-            {c}
-            <button
-              onClick={() => settings.categories.length > 1 && void save({ categories: settings.categories.filter((x) => x !== c) }, 'Category removed', c)}
-              disabled={settings.categories.length <= 1}
-              title={settings.categories.length <= 1 ? 'Keep at least one category' : undefined}
-              className="rounded-full p-0.5 text-ink-400 hover:bg-stone-soft hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
-              aria-label={`Remove ${c}`}
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </span>
-        ))}
-      </div>
-      <form className="mt-4 flex gap-2" onSubmit={add}>
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="New category name" className="max-w-xs" maxLength={60} />
-        <Button variant="primary" icon={Plus} type="submit">
-          Add
-        </Button>
-      </form>
     </Card>
   );
 }
@@ -567,8 +472,6 @@ export default function Settings() {
           {section === 'notifications' && <NotificationsSection />}
           {section === 'users' && isAdmin && <UsersSection />}
           {section === 'roles' && <RolesSection />}
-          {section === 'departments' && isAdmin && <DepartmentsSection />}
-          {section === 'categories' && isAdmin && <CategoriesSection settings={settings} />}
           {section === 'priorities' && isAdmin && <PrioritiesSection key={settingsKey} settings={settings} />}
           {section === 'ticket' && isAdmin && <TicketSection key={settingsKey} settings={settings} />}
           {section === 'org' && isAdmin && <OrgSection key={settingsKey} settings={settings} />}

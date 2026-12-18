@@ -1,10 +1,11 @@
 // Server state via TanStack Query. Socket events (see realtime.ts) invalidate these keys live.
 import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import type {
   ActivityFeedItem,
   AppNotification,
-  Department,
+  Conversation,
+  DirectMessage,
   Draft,
   Settings,
   Ticket,
@@ -20,10 +21,11 @@ export const qk = {
   ticket: (id: string) => ['ticket', id] as const,
   activity: (p: object) => ['activity', p] as const,
   users: ['users'] as const,
-  departments: ['departments'] as const,
   settings: ['settings'] as const,
   notifications: ['notifications'] as const,
   drafts: ['drafts'] as const,
+  conversations: ['conversations'] as const,
+  thread: (userId: string) => ['thread', userId] as const,
 };
 
 /** All tickets the signed-in user can see (light rows). Dashboards, lists and reports derive from this. */
@@ -62,17 +64,6 @@ export function useUsers() {
   return q.data ?? [];
 }
 
-export function useDepartments() {
-  const { user } = useAuth();
-  const q = useQuery({
-    queryKey: qk.departments,
-    queryFn: () => api.get<{ departments: Department[] }>('/departments').then((r) => r.departments),
-    enabled: !!user,
-    staleTime: 60_000,
-  });
-  return q.data ?? [];
-}
-
 export function useSettings(): Settings {
   const { user } = useAuth();
   const q = useQuery({
@@ -104,18 +95,35 @@ export function useDrafts() {
   return q.data ?? [];
 }
 
-/** Name/department lookups (prototype `Ke`). */
+/** My direct-message conversations, most recent first, with unread counts. */
+export function useConversations() {
+  const { user } = useAuth();
+  const q = useQuery({
+    queryKey: qk.conversations,
+    queryFn: () => api.get<{ conversations: Conversation[] }>('/messages').then((r) => r.conversations),
+    enabled: !!user,
+  });
+  return { conversations: q.data ?? [], isLoading: q.isLoading };
+}
+
+/** Messages with one person. Page 1 is the latest; each further page is older. */
+export function useThread(userId: string) {
+  return useInfiniteQuery({
+    queryKey: qk.thread(userId),
+    queryFn: ({ pageParam }) => api.get<{ messages: DirectMessage[]; hasMore: boolean }>(`/messages/${userId}${pageParam ? `?before=${pageParam}` : ''}`),
+    initialPageParam: '',
+    getNextPageParam: (page) => (page.hasMore ? page.messages[0].id : undefined),
+  });
+}
+
+/** Find people by id. */
 export function useLookup() {
   const users = useUsers();
-  const departments = useDepartments();
   return useMemo(() => {
     const u = new Map(users.map((x) => [x.id, x]));
-    const d = new Map(departments.map((x) => [x.id, x]));
     return {
       user: (id?: string | null) => (id ? u.get(id) : undefined),
       userName: (id?: string | null) => (id === 'system' ? 'System' : (id && u.get(id)?.name) || '—'),
-      dept: (id?: string | null) => (id ? d.get(id) : undefined),
-      deptName: (id?: string | null) => (id && d.get(id)?.name) || '—',
     };
-  }, [users, departments]);
+  }, [users]);
 }

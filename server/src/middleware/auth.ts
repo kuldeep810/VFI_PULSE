@@ -59,14 +59,6 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
   next();
 }
 
-/** Blocks everything except auth routes until a temporary password has been changed. */
-export function requirePasswordChanged(req: Request, _res: Response, next: NextFunction) {
-  if (req.user?.mustChangePassword) {
-    return next(new HttpError(403, 'Please set a new password to continue', undefined, 'PASSWORD_CHANGE_REQUIRED'));
-  }
-  next();
-}
-
 export const requirePermission =
   (perm: Permission, message?: string) => (req: Request, _res: Response, next: NextFunction) =>
     can(req.user, perm) ? next() : next(forbidden(message));

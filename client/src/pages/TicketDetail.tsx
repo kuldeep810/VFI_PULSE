@@ -36,13 +36,15 @@ import {
   type Ticket,
 } from '@vfi/shared';
 import { api, ApiError } from '@/api/client';
-import { useLookup, useTicket, useTickets, useUsers } from '@/api/hooks';
+import { useLookup, useTicket, useTickets } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
 import { ApproveModal, EditTicketModal, ProgressModal, RejectModal, SubmitModal, UploadModal } from '@/components/TicketActions';
 import { Avatar, Button, Card, ConfirmDialog, EmptyState, FileList, PriorityBadge, Progress, Spinner, StatusBadge, Textarea } from '@/components/ui';
 import { useRun, useToast } from '@/components/ui/toast';
 import { cx, fmtDate, fmtDateTime, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useSaved } from '@/lib/saved';
+import { useTicketsPath } from '@/lib/ticket-filters';
 
 const ACTIVITY_ICON: Record<ActivityType, ComponentType<LucideProps>> = {
   created: FilePlus,
@@ -159,14 +161,14 @@ export default function TicketDetail() {
   const run = useRun();
   const toast = useToast();
   const lk = useLookup();
-  const users = useUsers();
   const { tickets } = useTickets();
   const q = useTicket(id);
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [comment, setComment] = useState('');
+  const [comment, setComment, clearComment] = useSaved(`comment.${id}`, '');
   const [posting, setPosting] = useState(false);
 
-  const backTo = me.role === 'employee' ? paths.myTasks : paths.tickets;
+  const ticketsPath = useTicketsPath();
+  const backTo = me.role === 'employee' ? paths.myTasks : ticketsPath;
 
   if (q.isLoading) return <Spinner />;
   if (q.isError || !q.data) {
@@ -176,7 +178,7 @@ export default function TicketDetail() {
         <EmptyState
           icon={Lock}
           title="You don't have access to this ticket"
-          body="Tickets are visible to the assignee, the managers of its department and Super Admin."
+          body="Tickets are visible to the person they are assigned to and to Admins."
           action={<Button onClick={() => go(paths.overview)}>Go to overview</Button>}
         />
       );
@@ -195,7 +197,6 @@ export default function TicketDetail() {
   const participant = canParticipate(me, t);
   const late = isOverdue(t);
   const days = daysUntilDue(t);
-  const deptManagers = users.filter((u) => u.role === 'manager' && u.managedDeptIds?.includes(t.departmentId));
   const lastRejected = [...t.submissions].reverse().find((s) => s.decision === 'rejected');
   const related = t.groupId ? tickets.filter((x) => x.groupId === t.groupId && x.id !== t.id) : [];
   const history = [...t.activity].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -205,7 +206,7 @@ export default function TicketDetail() {
     setPosting(true);
     const ok = await run(() => api.post(`/tickets/${t.id}/comments`, { text: comment }), { title: 'Comment added' });
     setPosting(false);
-    if (ok) setComment('');
+    if (ok) clearComment();
   };
 
   const copyNo = async () => {
@@ -237,7 +238,7 @@ export default function TicketDetail() {
           </div>
           <h1 className="text-[22px] font-semibold leading-snug tracking-tight">{t.title}</h1>
           <p className="mt-1 text-[13px] text-ink-500">
-            {t.category} · {lk.deptName(t.departmentId)} · assigned by {lk.userName(t.assignedById)} {timeAgo(t.createdAt)}
+            Assigned by {lk.userName(t.assignedById)} {timeAgo(t.createdAt)}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -262,7 +263,7 @@ export default function TicketDetail() {
           {mine && t.status === 'awaiting_approval' && (
             <span className="inline-flex h-9 items-center gap-1.5 rounded-md bg-indigo-50 px-3 text-[13px] text-indigo-800 ring-1 ring-inset ring-indigo-200">
               <Clock className="h-4 w-4" />
-              Waiting for manager review
+              Waiting for review
             </span>
           )}
           {reviewer && t.status === 'awaiting_approval' && (
@@ -480,12 +481,9 @@ export default function TicketDetail() {
                   {lk.userName(t.assignedById)}
                 </span>
               </Row>
-              <Row label="Reviewer">{deptManagers.map((u) => u.name).join(', ') || 'Super Admin'}</Row>
-              <Row label="Department">{lk.deptName(t.departmentId)}</Row>
               <Row label="Priority">
                 <PriorityBadge p={t.priority} />
               </Row>
-              <Row label="Category">{t.category}</Row>
               <Row label="Created">{fmtDateTime(t.createdAt)}</Row>
               <Row label="Start date">{fmtDate(t.startDate)}</Row>
               <Row label="Deadline">

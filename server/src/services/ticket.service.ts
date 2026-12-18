@@ -9,6 +9,7 @@ import {
   canViewTicket,
   editTicketSchema,
   formatTicketNo,
+  isAdmin,
   isDueSoon,
   isOverdue,
   PRIORITY_META,
@@ -19,11 +20,11 @@ import {
   type TicketListItem,
   type User as UserDTO,
 } from '@vfi/shared';
-import { Department, Draft, Ticket, User } from '../db/models';
+import { Draft, Ticket, User } from '../db/models';
 import { badRequest, conflict, forbidden, HttpError, notFound, parse, toDTO } from '../lib/http';
 import { logger } from '../lib/logger';
 import { emitTicketChanged } from '../realtime/socket';
-import { approverIds, notify } from './notify.service';
+import { mailAssignmentSummary, notify, reviewerIds } from './notify.service';
 import { getSettings, reserveSequence } from './settings.service';
 import { buildKey, storage } from './storage.service';
 
@@ -40,9 +41,7 @@ const activity = (type: ActivityType, userId: string, message: string, meta?: Re
 
 /** Mongo filter for the tickets a user may see (prototype `Uy`). */
 export function scopeFilter(user: UserDTO): FilterQuery<any> {
-  if (user.role === 'super_admin') return {};
-  if (user.role === 'manager') return { $or: [{ departmentId: { $in: user.managedDeptIds } }, { assignedById: user.id }] };
-  return { assigneeId: user.id };
+  return isAdmin(user) ? {} : { assigneeId: user.id };
 }
 
 type TicketDoc = Record<string, any> & {
@@ -52,7 +51,6 @@ type TicketDoc = Record<string, any> & {
   status: TicketDTO['status'];
   assigneeId: string;
   assignedById: string;
-  departmentId: string;
 };
 
 const asRule = (t: TicketDoc) => ({ ...t, id: t._id }) as any;
@@ -132,21 +130,16 @@ export async function activityFeed(user: UserDTO, opts: { limit: number; assigne
 // ---------------------------------------------------------------- create
 
 export async function createTasks(me: UserDTO, input: unknown, files: Express.Multer.File[], draftId?: string) {
-  if (me.role !== 'super_admin' && me.role !== 'manager') throw forbidden('You do not have permission to create tasks');
+  if (!isAdmin(me)) throw forbidden('You do not have permission to create tasks');
   const form = parse(taskFormSchema, input);
-  const settings = await getSettings();
-  if (!settings.categories.includes(form.category)) throw badRequest('Select a category', { category: 'Select a category' });
-  if (!(await Department.exists({ _id: form.departmentId }))) throw badRequest('Select a department', { departmentId: 'Select a department' });
 
   const assigneeIds = Array.from(new Set(form.assigneeIds));
-  const scope: FilterQuery<any> = { role: 'employee', status: 'active' };
-  if (me.role === 'manager') scope.departmentId = { $in: me.managedDeptIds };
-  const allowed = await User.find({ ...scope, _id: { $in: assigneeIds } }, { name: 1, departmentId: 1 }).lean();
+  const allowed = await User.find({ role: 'employee', status: 'active', _id: { $in: assigneeIds } }, { name: 1 }).lean();
   const allowedMap = new Map(allowed.map((u) => [u._id, u]));
   const outside = assigneeIds.find((id) => !allowedMap.has(id));
   if (outside) {
     const u = await User.findById(outside, { name: 1 }).lean();
-    throw badRequest(`${u?.name ?? 'Unknown'} is outside your assignment scope`);
+    throw badRequest(`${u?.name ?? 'This person'} cannot be assigned tasks (not an active employee)`);
   }
 
   const brief = await storeFiles(files, 'briefs', me.id, 'brief');
@@ -176,8 +169,6 @@ export async function createTasks(me: UserDTO, input: unknown, files: Express.Mu
       title: form.title,
       description: form.description,
       instructions: form.instructions,
-      category: form.category,
-      departmentId: assignee.departmentId || form.departmentId,
       assigneeId: uid,
       assignedById: me.id,
       priority: form.priority,
@@ -208,6 +199,7 @@ export async function createTasks(me: UserDTO, input: unknown, files: Express.Mu
       excludeUserId: me.id,
     });
   }
+  await mailAssignmentSummary(me, docs);
   return toDTO<TicketDTO[]>(docs);
 }
 
@@ -316,10 +308,11 @@ export async function submitWork(me: UserDTO, id: string, note: string, files: E
     },
   });
   await notify({
-    userIds: await approverIds(t),
+    userIds: await reviewerIds(t),
     type: 'submitted',
     title: isResubmit ? 'Revised work resubmitted' : 'Work submitted for approval',
     message: `${me.name} · ${t.ticketNo} · ${t.title}`,
+    emailNote: note.trim(),
     ticketId: t._id,
     excludeUserId: me.id,
   });
@@ -330,7 +323,7 @@ export async function submitWork(me: UserDTO, id: string, note: string, files: E
 
 function assertCanReview(me: UserDTO, t: TicketDoc, verb: 'approved' | 'rejected') {
   if (!canApproveTicket(me, asRule(t))) {
-    throw forbidden(t.assigneeId === me.id && verb === 'approved' ? 'You cannot approve your own submission' : 'This ticket is outside your approval scope');
+    throw forbidden(t.assigneeId === me.id && verb === 'approved' ? 'You cannot approve your own submission' : 'This ticket is not yours to review');
   }
   if (t.status !== 'awaiting_approval') throw badRequest(`Only submitted tasks can be ${verb}`);
 }
@@ -355,10 +348,11 @@ export async function approveWork(me: UserDTO, id: string, remarks: string) {
     $push: { activity: activity('approved', me.id, `Approved · ticket marked Completed${remarks ? ` — ${remarks}` : ''}`) },
   });
   await notify({
-    userIds: [t.assigneeId],
+    userIds: [t.assigneeId, t.assignedById],
     type: 'approved',
     title: 'Work approved',
     message: `${t.ticketNo} · ${t.title} was approved by ${me.name}`,
+    emailNote: remarks || undefined,
     ticketId: t._id,
     excludeUserId: me.id,
   });
@@ -384,10 +378,11 @@ export async function rejectWork(me: UserDTO, id: string, reason: string, instru
     $push: { activity: activity('rejected', me.id, `Returned for revision: ${reason.trim()}`) },
   });
   await notify({
-    userIds: [t.assigneeId],
+    userIds: [t.assigneeId, t.assignedById],
     type: 'rejected',
     title: 'Submission rejected',
     message: `${t.ticketNo} · ${reason.trim()}`,
+    emailNote: instructions ? `What to change: ${instructions}` : undefined,
     ticketId: t._id,
     excludeUserId: me.id,
   });
@@ -397,6 +392,7 @@ export async function rejectWork(me: UserDTO, id: string, reason: string, instru
       type: 'revision_requested',
       title: 'Revision requested',
       message: `${t.ticketNo} · ${instructions.slice(0, 100)}`,
+      email: false, // the rejection email already carries these instructions
       ticketId: t._id,
       excludeUserId: me.id,
     });
@@ -408,11 +404,9 @@ export async function editTicket(me: UserDTO, id: string, input: unknown) {
   const t = await load(id);
   if (!canEditTicket(me, asRule(t))) throw forbidden('You cannot edit this ticket');
   const patch = parse(editTicketSchema, input);
-  const settings = await getSettings();
-  if (patch.category !== t.category && !settings.categories.includes(patch.category)) throw badRequest('Select a category');
 
   const changes: string[] = [];
-  for (const k of ['title', 'priority', 'category', 'startDate', 'dueDate'] as const) {
+  for (const k of ['title', 'priority', 'startDate', 'dueDate'] as const) {
     if (t[k] !== patch[k]) {
       changes.push(
         k === 'priority'
@@ -463,7 +457,7 @@ export async function runDueDateCheck(): Promise<number> {
   const now = new Date();
   const open = await Ticket.find(
     { status: { $ne: 'completed' }, 'flags.overdueNotified': { $ne: true } },
-    { ticketNo: 1, title: 1, status: 1, dueDate: 1, assigneeId: 1, assignedById: 1, departmentId: 1, flags: 1 },
+    { ticketNo: 1, title: 1, status: 1, dueDate: 1, assigneeId: 1, assignedById: 1, flags: 1 },
   ).lean();
   let count = 0;
   for (const t of open as unknown as TicketDoc[]) {
@@ -480,7 +474,7 @@ export async function runDueDateCheck(): Promise<number> {
         count++;
         emitTicketChanged(t);
         await notify({
-          userIds: [t.assigneeId, ...(await approverIds(t))],
+          userIds: [t.assigneeId, ...(await reviewerIds(t))],
           type: 'overdue',
           title: 'Task overdue',
           message: `${t.ticketNo} · ${t.title} passed its due date`,

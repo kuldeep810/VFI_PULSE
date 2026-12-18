@@ -18,7 +18,7 @@ Users ──HTTPS──▶ Nginx (EC2) ──▶ Node.js app :4000 (PM2)
 - An AWS account with console access.
 - The MongoDB Atlas connection string.
 - A domain or sub-domain you can point at the server (for example `pulse.vfigroup.org`), with access to its DNS.
-- The name and email of the first Super Admin.
+- The name and email of the first Admin.
 
 Region: everything below uses **ap-south-1 (Mumbai)**. Keep EC2, S3 and the Atlas cluster in the same region.
 
@@ -137,28 +137,47 @@ Build, start, and create the first admin:
 
 ```bash
 bash deploy/deploy.sh          # npm ci → build → pm2 start → health check
-npm run seed                   # departments + first Super Admin (prints a temporary password)
+npm run seed                   # settings + first Admin (prints a password)
 ```
 
-Copy the **temporary password** that the seed prints. The admin has to change it at first sign-in.
+Copy the **password** that the seed prints.
 
 ## 8. Nginx and HTTPS
 
-Still on the server:
+First add the DNS record where the domain's **nameservers** are hosted (for vfigroup.org that is HostGator, `sns5/sns6.hostgator.in`, not the registrar):
+
+| Type | Host / Name | Points to | TTL |
+|---|---|---|---|
+| A | `pulse` | the Elastic IP (e.g. `3.111.175.107`) | 300 (or lowest offered) |
+
+Once `dig +short pulse.vfigroup.org` returns the Elastic IP, run on the server:
 
 ```bash
 exit                                               # back to the ubuntu user
-sudo cp /opt/vfi-pulse/deploy/nginx.conf /etc/nginx/sites-available/vfi-pulse
-sudo sed -i 's/pulse.example.com/pulse.vfigroup.org/' /etc/nginx/sites-available/vfi-pulse
-sudo ln -sf /etc/nginx/sites-available/vfi-pulse /etc/nginx/sites-enabled/vfi-pulse
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d pulse.vfigroup.org --redirect -m admin@vfigroup.org --agree-tos -n
+sudo bash /opt/vfi-pulse/deploy/enable-https.sh pulse.vfigroup.org
 ```
 
-Certbot installs the certificate, redirects HTTP to HTTPS, and renews the certificate automatically.
+The script checks the DNS record, points Nginx at the domain, gets a Let's Encrypt certificate, and redirects HTTP to HTTPS. It turns on automatic renewal (`certbot.timer`, twice a day, with an Nginx reload after each renewal) and tests it. Finally it sets `APP_URL=https://…` and `COOKIE_SECURE=true` in `.env` and restarts the app. You can add an email address as a second argument to get certificate expiry warnings.
 
-## 9. Check it
+## 9. Email notifications
+
+Email carries task updates, new employees' sign-in details and one-time sign-in codes. It stays off until the server has a mailbox to send from. With Google Workspace:
+
+1. Choose or create the sending mailbox, e.g. `pulse@vfigroup.org`, and turn on **2-Step Verification** for it.
+2. Signed in as that mailbox, open <https://myaccount.google.com/apppasswords> and create an app password named `VFI Pulse`. If the page is unavailable, the Workspace admin has to allow 2-Step Verification first.
+3. On the server, as `vfi`, run `nano /opt/vfi-pulse/.env` and set:
+
+   ```dotenv
+   SMTP_HOST=smtp.gmail.com
+   SMTP_PORT=587
+   SMTP_USER=pulse@vfigroup.org
+   SMTP_PASS=<the 16-character app password, without spaces>
+   MAIL_FROM="VFI Pulse <pulse@vfigroup.org>"
+   ```
+
+4. Run `pm2 restart vfi-pulse`, then assign a test task. **Settings → Notification preferences** shows Email as **On**. If nothing arrives, run `pm2 logs vfi-pulse` and look for "Email not sent".
+
+## 10. Check it
 
 ```bash
 curl https://pulse.vfigroup.org/api/health
@@ -167,10 +186,10 @@ curl https://pulse.vfigroup.org/api/health
 
 Then confirm in a browser:
 
-1. Open `https://pulse.vfigroup.org` and sign in with the Super Admin email and temporary password, then set a new password.
-2. **Settings → Organisation profile / Departments / Task categories:** confirm the defaults or adjust them.
-3. **Settings → User management → Add employee:** create managers and employees. Each new person gets a temporary password, shown once, to share with them privately.
-4. As a manager, create a task. As the employee, start it, upload a file and submit. As the manager, approve it.
+1. Open `https://pulse.vfigroup.org` and sign in with the Admin email and password. Then set your own password in **Settings → My profile**.
+2. **Settings → Organisation profile:** confirm the defaults or adjust them.
+3. **Employees → Add employee:** add your team. Each new person gets their email and password by email (section 9). The password is also shown to you once.
+4. As the Admin, create a task. As the employee, start it, upload a file and submit. As the Admin, approve it.
 5. **S3 console:** the uploaded file is under `tickets/…` or `briefs/…`.
 6. Reboot the instance (`sudo reboot`). After a minute the site should be back up on its own.
 
@@ -212,4 +231,4 @@ ssh -i ~/Downloads/vfi-pulse.pem ubuntu@<ELASTIC_IP> "sudo -iu vfi bash -c 'cd /
 - [ ] S3 bucket has Block Public Access **on**.
 - [ ] Atlas network access lists only the Elastic IP, and the database user has readWrite on `vfi_pulse` only.
 - [ ] HTTPS works and HTTP redirects to it (Certbot `--redirect`).
-- [ ] The first admin has changed the temporary password.
+- [ ] The first admin has set their own password.

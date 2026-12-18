@@ -1,36 +1,33 @@
-// Role-based overview dashboards — ported from the prototype (admin `qee`, manager `Vee`, employee `Kee`).
-import { useMemo, useState } from 'react';
-import { ArrowRight, Plus, ShieldCheck } from 'lucide-react';
+// Role-based overview dashboards — ported from the prototype (admin and employee).
+import { useMemo } from 'react';
+import { ArrowRight } from 'lucide-react';
 import {
   addDays,
   avgCompletionHours,
-  canApproveTicket,
   dailySeries,
-  daysUntilDue,
-  departmentStats,
   employeeStats,
   formatHours,
   inRange,
+  isAdmin,
   isOverdue,
   presetRange,
   PRIORITY_META,
   priorityStats,
-  scopeDeptIds,
   statusCounts,
   statusDistribution,
   toYMD,
   todayYMD,
-  visiblePeople,
   type Range,
   type TicketListItem,
 } from '@vfi/shared';
-import { useActivity, useDepartments, useLookup, useTickets, useUsers } from '@/api/hooks';
+import { useActivity, useTickets, useUsers } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
 import { BarList, CompletedOpenChart, CreatedVsCompletedChart, PriorityBars, StatusDonut } from '@/components/charts';
 import { ActivityFeed, TicketRowList } from '@/components/TicketRows';
 import { Button, Card, DueLabel, EmptyState, Input, PriorityBadge, Progress, Spinner, StatCard } from '@/components/ui';
 import { cx, fmtDate, greeting, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useSaved } from '@/lib/saved';
 
 const ticketsWith = (param: string, value: string) => `${paths.tickets}?${param}=${encodeURIComponent(value)}`;
 
@@ -38,8 +35,8 @@ const ticketsWith = (param: string, value: string) => `${paths.tickets}?${param}
 type Preset = 'today' | 'week' | 'month' | 'all' | 'custom';
 
 function useDateRange(tickets: TicketListItem[]) {
-  const [preset, setPreset] = useState<Preset>('all');
-  const [custom, setCustom] = useState({ from: toYMD(addDays(new Date(), -13)), to: todayYMD() });
+  const [preset, setPreset] = useSaved<Preset>('overview.range', 'all', { memoryOnly: true });
+  const [custom, setCustom] = useSaved('overview.custom', { from: toYMD(addDays(new Date(), -13)), to: todayYMD() }, { memoryOnly: true });
   const range: Range = preset === 'custom' ? { ...custom, label: 'Custom range' } : presetRange(preset, tickets);
   return { preset, setPreset, custom, setCustom, range };
 }
@@ -86,13 +83,12 @@ function RangePicker({
   );
 }
 
-// ---------------------------------------------------------------- Super Admin
+// ---------------------------------------------------------------- Admin
 function AdminOverview() {
   const me = useMe();
   const go = useGo();
   const { tickets } = useTickets();
   const users = useUsers();
-  const departments = useDepartments();
   const activity = useActivity({ limit: 7 });
   const { preset, setPreset, custom, setCustom, range } = useDateRange(tickets);
 
@@ -102,7 +98,6 @@ function AdminOverview() {
     const base = preset === 'all' ? presetRange('quarter', tickets) : preset === 'today' ? { ...range, from: toYMD(addDays(new Date(), -6)) } : range;
     return dailySeries(tickets, { ...base, from: preset === 'all' ? presetRange('all', tickets).from : base.from });
   }, [tickets, preset, range]);
-  const depts = departmentStats(inRangeTickets, departments).sort((a, b) => b.total - a.total);
   const people = employeeStats(
     inRangeTickets,
     users.filter((u) => u.role === 'employee' && u.status === 'active'),
@@ -158,18 +153,7 @@ function AdminOverview() {
         </Card>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-3">
-        <Card title="Department-wise distribution" sub="Tickets per department · red = overdue">
-          {depts.every((d) => !d.total) ? (
-            <EmptyState title="No tickets in this range" />
-          ) : (
-            <BarList
-              rows={depts.map((d) => ({ key: d.id, label: d.name, value: d.total - d.overdue, danger: d.overdue, sub: d.overdue ? `· ${d.overdue} overdue` : undefined }))}
-              max={Math.max(1, ...depts.map((d) => d.total))}
-              onSelect={(id) => go(ticketsWith('dept', id))}
-            />
-          )}
-        </Card>
+      <div className="grid gap-5 lg:grid-cols-2">
         <Card title="Employee workload" sub="Open tickets per person">
           {people.some((p) => p.open) ? (
             <BarList
@@ -237,121 +221,10 @@ function AdminOverview() {
   );
 }
 
-// ---------------------------------------------------------------- Manager
-function ManagerOverview() {
-  const me = useMe();
-  const go = useGo();
-  const { tickets } = useTickets();
-  const users = useUsers();
-  const departments = useDepartments();
-  const activity = useActivity({ limit: 6 });
-
-  const c = statusCounts(tickets);
-  const pending = tickets
-    .filter((t) => t.status === 'awaiting_approval' && canApproveTicket(me, t))
-    .sort((a, b) => (a.submittedAt || '').localeCompare(b.submittedAt || ''));
-  const team = visiblePeople(me, users).filter((u) => u.role === 'employee' && u.status === 'active');
-  const people = employeeStats(tickets, team);
-  const approaching = tickets
-    .filter((t) => t.status !== 'completed' && !isOverdue(t) && daysUntilDue(t) <= 3)
-    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  const overdue = tickets.filter((t) => isOverdue(t));
-  const recent = [...tickets].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6);
-  const scope = scopeDeptIds(me, departments.map((d) => d.id));
-  const deptNames = departments
-    .filter((d) => scope.includes(d.id))
-    .map((d) => d.name)
-    .join(', ');
-
-  return (
-    <div className="animate-fade space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[22px] font-semibold tracking-tight">
-            {greeting()}, {me.name.split(' ')[0]}
-          </h1>
-          <p className="mt-1 text-[13.5px] text-ink-500">
-            Your team · {deptNames || '—'} · {team.length} people
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {pending.length > 0 && (
-            <Button icon={ShieldCheck} onClick={() => go(paths.approvals)}>
-              Review {pending.length} submission{pending.length > 1 ? 's' : ''}
-            </Button>
-          )}
-          <Button variant="primary" icon={Plus} onClick={() => go(paths.create)}>
-            Assign task
-          </Button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <StatCard label="My team's tasks" value={c.total} hint={`${c.completionRate}% completed`} onClick={() => go(paths.tickets)} icon={ArrowRight} />
-        <StatCard label="Pending" value={c.new} tone="blue" hint="Not started" onClick={() => go(ticketsWith('status', 'new'))} />
-        <StatCard label="In progress" value={c.inProgress + c.revision} tone="amber" hint={`${c.revision} in revision`} onClick={() => go(ticketsWith('status', 'in_progress'))} />
-        <StatCard label="Overdue" value={c.overdue} tone="red" hint="Past due date" onClick={() => go(ticketsWith('status', 'overdue'))} />
-        <StatCard label="Awaiting my approval" value={pending.length} tone="indigo" hint="Ready for review" onClick={() => go(paths.approvals)} />
-        <StatCard label="Completed" value={c.completed} tone="green" hint={`Avg ${formatHours(avgCompletionHours(tickets))}`} />
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Card
-          title="Submissions requiring approval"
-          pad={false}
-          action={
-            <Button size="sm" variant="ghost" onClick={() => go(paths.approvals)}>
-              Open approvals
-            </Button>
-          }
-        >
-          <TicketRowList
-            rows={pending.slice(0, 6)}
-            empty="No submissions waiting — you're up to date"
-            right={(t) => <span className="text-[12px] text-ink-500">{t.submittedAt ? timeAgo(t.submittedAt) : '—'}</span>}
-          />
-        </Card>
-        <Card title="Tasks approaching deadline" sub="Due within 3 days" pad={false}>
-          <TicketRowList rows={[...overdue, ...approaching].slice(0, 6)} empty="No deadlines in the next 3 days" right={(t) => <DueLabel t={t} />} />
-        </Card>
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-[1fr_1.4fr]">
-        <Card title="Team workload" sub="Open tickets per person · red = overdue">
-          {people.length ? (
-            <BarList
-              rows={[...people]
-                .sort((a, b) => b.open - a.open)
-                .map((p) => ({ key: p.id, label: p.name, value: p.open - p.overdue, danger: p.overdue, sub: `${p.completed} done` }))}
-              max={Math.max(1, ...people.map((p) => p.open))}
-              onSelect={(id) => go(paths.employee(id))}
-            />
-          ) : (
-            <EmptyState title="No employees in your departments yet" />
-          )}
-        </Card>
-        <Card title="Employee-wise task distribution">
-          <CompletedOpenChart data={people.map((p) => ({ first: p.first, name: p.name, completed: p.completed, open: p.open }))} height={240} />
-        </Card>
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Card title="Recently updated tickets" pad={false}>
-          <TicketRowList rows={recent} empty="No tickets yet" />
-        </Card>
-        <Card title="Team activity" pad={false}>
-          <ActivityFeed items={activity.items} loading={activity.isLoading} />
-        </Card>
-      </div>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- Employee
 function EmployeeOverview() {
   const me = useMe();
   const go = useGo();
-  const lk = useLookup();
   const { tickets: all } = useTickets();
   const activity = useActivity({ limit: 6, mine: true });
 
@@ -379,7 +252,7 @@ function EmployeeOverview() {
             {greeting()}, {me.name.split(' ')[0]}
           </h1>
           <p className="mt-1 text-[13.5px] text-ink-500">
-            {me.designation || 'Employee'} · {lk.deptName(me.departmentId)} · reports to {lk.userName(me.managerId)}
+            {me.designation || 'Employee'}
           </p>
         </div>
         <Button variant="primary" onClick={toMine}>
@@ -468,5 +341,5 @@ export default function Overview() {
   const me = useMe();
   const { isLoading } = useTickets();
   if (isLoading) return <Spinner />;
-  return me.role === 'super_admin' ? <AdminOverview /> : me.role === 'manager' ? <ManagerOverview /> : <EmployeeOverview />;
+  return isAdmin(me) ? <AdminOverview /> : <EmployeeOverview />;
 }

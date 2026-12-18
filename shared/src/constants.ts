@@ -1,8 +1,7 @@
 import type { NotificationType, Priority, PrioritySetting, Role, Settings, TicketStatus } from './types';
 
 export const ROLE_LABELS: Record<Role, string> = {
-  super_admin: 'Super Admin',
-  manager: 'Manager',
+  super_admin: 'Admin',
   employee: 'Employee',
 };
 
@@ -44,30 +43,8 @@ export const NOTIFICATION_TYPES: { key: NotificationType; label: string; desc: s
   { key: 'submitted', label: 'Work submitted', desc: 'When an employee submits work for your approval' },
   { key: 'approved', label: 'Work approved', desc: 'When your submission is approved' },
   { key: 'rejected', label: 'Work rejected', desc: 'When your submission is returned' },
-  { key: 'revision_requested', label: 'Revision requested', desc: 'Revision instructions from your manager' },
+  { key: 'revision_requested', label: 'Revision requested', desc: 'Revision instructions for your submission' },
   { key: 'comment', label: 'New comment', desc: 'When someone comments on your ticket' },
-];
-
-export const NOTIFICATION_CHANNELS = [
-  { key: 'in_app', label: 'In-app', enabled: true, note: 'Active — shown in the bell and Notifications page.' },
-  { key: 'email', label: 'Email', enabled: false, note: 'Not connected yet. Requires an SMTP / Amazon SES integration.' },
-  { key: 'push', label: 'Mobile push', enabled: false, note: 'Not connected yet. Requires FCM / APNs.' },
-  { key: 'teams', label: 'Microsoft Teams', enabled: false, note: 'Not connected yet. Requires a Teams webhook.' },
-] as const;
-
-export const DEFAULT_CATEGORIES = [
-  'Campaign',
-  'Design',
-  'Reporting',
-  'Sales Follow-up',
-  'Finance & Accounts',
-  'HR & People',
-  'IT Support',
-  'Operations',
-  'Production',
-  'Compliance',
-  'Administration',
-  'General',
 ];
 
 export const DEFAULT_PRIORITIES: PrioritySetting[] = [
@@ -86,21 +63,9 @@ export const DEFAULT_SETTINGS: Settings = {
   ticketPrefix: 'VFI-TKT',
   ticketPadding: 4,
   nextSeq: 1,
-  categories: DEFAULT_CATEGORIES,
   priorities: DEFAULT_PRIORITIES,
   dueSoonHours: 24,
 };
-
-export const DEFAULT_DEPARTMENTS = [
-  { name: 'Marketing', code: 'MKT', description: 'Brand, campaigns, catalogues and dealer communication.' },
-  { name: 'Sales', code: 'SAL', description: 'Dealer network, key accounts and institutional orders.' },
-  { name: 'Finance', code: 'FIN', description: 'Accounts payable, expense control and reconciliations.' },
-  { name: 'Human Resources', code: 'HR', description: 'Hiring, onboarding, attendance and compliance training.' },
-  { name: 'IT', code: 'IT', description: 'Systems access, SAP and Salesforce support, end-user devices.' },
-  { name: 'Operations', code: 'OPS', description: 'Warehousing, inventory, dispatch and production planning.' },
-  { name: 'Production', code: 'PRD', description: 'Foam and mattress lines, maintenance and quality control.' },
-  { name: 'Administration', code: 'ADM', description: 'Facilities, travel, vendor AMCs and office services.' },
-];
 
 export const AVATAR_COLORS = [
   '#2F56A6',

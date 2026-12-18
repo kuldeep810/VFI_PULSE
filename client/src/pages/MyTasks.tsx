@@ -8,6 +8,7 @@ import { Avatar, Button, Card, ConfirmDialog, EmptyState, PageHeader, PriorityBa
 import { useRun } from '@/components/ui/toast';
 import { cx, fmtDate } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useSaved } from '@/lib/saved';
 import { PRIORITY_UI } from '@/lib/ui-meta';
 
 const FILTERS = {
@@ -39,8 +40,8 @@ export default function MyTasks() {
   const lk = useLookup();
   const run = useRun();
   const { tickets, isLoading } = useTickets();
-  const [tab, setTab] = useState<TabKey>('all');
-  const [q, setQ] = useState('');
+  const [tab, setTab] = useSaved<TabKey>('my-tasks.tab', 'all', { memoryOnly: true });
+  const [q, setQ] = useSaved('my-tasks.q', '', { memoryOnly: true });
   const [starting, setStarting] = useState<TicketListItem | null>(null);
 
   const mine = useMemo(() => tickets.filter((t) => t.assigneeId === me.id), [tickets, me.id]);

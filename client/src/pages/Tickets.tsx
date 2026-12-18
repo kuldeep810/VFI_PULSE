@@ -7,14 +7,13 @@ import {
   isDueToday,
   isOverdue,
   PRIORITIES,
-  scopeDeptIds,
   STATUSES,
   todayYMD,
   toYMD,
   visiblePeople,
   type TicketListItem,
 } from '@vfi/shared';
-import { useDepartments, useLookup, useSettings, useTickets, useUsers } from '@/api/hooks';
+import { useLookup, useTickets, useUsers } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
 import {
   Avatar,
@@ -47,13 +46,11 @@ export function ticketsCsv(rows: TicketListItem[], lk: Lookup) {
       'Ticket ID': t.ticketNo,
       'Task Title': t.title,
       'Assigned Employee': lk.userName(t.assigneeId),
-      Department: lk.deptName(t.departmentId),
       'Assigned By': lk.userName(t.assignedById),
       Priority: PRIORITY_UI[t.priority].label,
       Status: STATUS_UI[t.status].label,
       Overdue: isOverdue(t) ? 'Yes' : 'No',
       Progress: `${t.progress}%`,
-      Category: t.category,
       'Created Date': fmtDateTime(t.createdAt),
       'Start Date': t.startDate,
       'Due Date': t.dueDate,
@@ -65,7 +62,7 @@ export function ticketsCsv(rows: TicketListItem[], lk: Lookup) {
 }
 
 type Sort = 'newest' | 'oldest' | 'deadline' | 'priority' | 'updated';
-const FILTER_KEYS = ['q', 'assignee', 'dept', 'priority', 'status', 'category', 'due'] as const;
+const FILTER_KEYS = ['q', 'assignee', 'priority', 'status', 'due'] as const;
 type FilterKey = (typeof FILTER_KEYS)[number];
 
 export default function Tickets() {
@@ -74,8 +71,6 @@ export default function Tickets() {
   const lk = useLookup();
   const { tickets, isLoading } = useTickets();
   const users = useUsers();
-  const departments = useDepartments();
-  const settings = useSettings();
   const [params, setParams] = useSearchParams();
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
@@ -97,17 +92,11 @@ export default function Tickets() {
   };
 
   const employees = useMemo(() => visiblePeople(me, users).filter((u) => u.role === 'employee'), [me, users]);
-  const depts = useMemo(() => {
-    const ids = scopeDeptIds(me, departments.map((d) => d.id));
-    return departments.filter((d) => ids.includes(d.id));
-  }, [me, departments]);
 
   const q = f('q'),
     assignee = f('assignee'),
-    dept = f('dept'),
     priority = f('priority'),
     status = f('status'),
-    category = f('category'),
     due = f('due');
 
   const filtered = useMemo(() => {
@@ -118,9 +107,7 @@ export default function Tickets() {
       (t) =>
         (!s || t.ticketNo.toLowerCase().includes(s) || t.title.toLowerCase().includes(s)) &&
         (!assignee || t.assigneeId === assignee) &&
-        (!dept || t.departmentId === dept) &&
         (!priority || t.priority === priority) &&
-        (!category || t.category === category) &&
         (!status || (status === 'overdue' ? isOverdue(t) : t.status === status)) &&
         (!due ||
           (due === 'overdue'
@@ -144,7 +131,7 @@ export default function Tickets() {
               ? b.updatedAt.localeCompare(a.updatedAt)
               : PRIORITY_UI[b.priority].rank - PRIORITY_UI[a.priority].rank || a.dueDate.localeCompare(b.dueDate),
     );
-  }, [tickets, q, assignee, dept, priority, status, category, due, sort]);
+  }, [tickets, q, assignee, priority, status, due, sort]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const current = Math.min(page, pages);
@@ -163,21 +150,11 @@ export default function Tickets() {
     setPage(1);
   };
 
-  const categories = useMemo(() => {
-    const set = new Set(settings.categories);
-    if (category) set.add(category);
-    return Array.from(set);
-  }, [settings.categories, category]);
-
   return (
     <div className="animate-fade">
       <PageHeader
-        title={me.role === 'manager' ? 'Team Tickets' : 'All Tickets'}
-        sub={
-          me.role === 'manager'
-            ? `Tickets in ${depts.map((d) => d.name).join(', ')}`
-            : `${tickets.length} tickets across ${departments.length} departments`
-        }
+        title="All Tickets"
+        sub={`${tickets.length} ticket${tickets.length === 1 ? '' : 's'}`}
         actions={
           <>
             <Button icon={Download} onClick={() => setExporting(true)}>
@@ -203,14 +180,6 @@ export default function Tickets() {
                 </option>
               ))}
             </Select>
-            <Select value={dept} onChange={(e) => setFilter('dept', e.target.value)} aria-label="Filter by department">
-              <option value="">All departments</option>
-              {depts.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </Select>
             <Select value={priority} onChange={(e) => setFilter('priority', e.target.value)} aria-label="Filter by priority">
               <option value="">All priorities</option>
               {PRIORITIES.map((p) => (
@@ -227,14 +196,6 @@ export default function Tickets() {
                 </option>
               ))}
               <option value="overdue">Overdue</option>
-            </Select>
-            <Select value={category} onChange={(e) => setFilter('category', e.target.value)} aria-label="Filter by category">
-              <option value="">All categories</option>
-              {categories.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
             </Select>
             <Select value={due} onChange={(e) => setFilter('due', e.target.value)} aria-label="Filter by due date">
               <option value="">Any due date</option>
@@ -268,13 +229,12 @@ export default function Tickets() {
           />
         ) : (
           <div className="scroll-thin overflow-x-auto">
-            <table className="w-full min-w-[1080px]">
+            <table className="w-full min-w-[960px]">
               <thead>
                 <tr>
                   <Th>Ticket ID</Th>
                   <Th>Task title</Th>
                   <Th>Assigned employee</Th>
-                  <Th>Department</Th>
                   <Th>Assigned by</Th>
                   <Th>Priority</Th>
                   <Th>Status</Th>
@@ -284,7 +244,7 @@ export default function Tickets() {
                   <Th onClick={() => setFilter('sort', 'deadline')} active={sort === 'deadline'}>
                     Due date {sort === 'deadline' ? '↑' : ''}
                   </Th>
-                  <Th onClick={() => setFilter('sort', 'updated')} active={sort === 'updated'}>
+                  <Th className="hidden 2xl:table-cell" onClick={() => setFilter('sort', 'updated')} active={sort === 'updated'}>
                     Updated
                   </Th>
                   <Th className="text-right">Action</Th>
@@ -296,7 +256,6 @@ export default function Tickets() {
                     <Td className="whitespace-nowrap font-mono text-[12px] text-ink-500">{t.ticketNo}</Td>
                     <Td className="max-w-[260px]">
                       <span className="block truncate font-medium text-ink">{t.title}</span>
-                      <span className="block text-[11.5px] text-ink-500">{t.category}</span>
                     </Td>
                     <Td>
                       <span className="inline-flex items-center gap-2 whitespace-nowrap">
@@ -304,7 +263,6 @@ export default function Tickets() {
                         {lk.userName(t.assigneeId)}
                       </span>
                     </Td>
-                    <Td className="whitespace-nowrap text-ink-700">{lk.deptName(t.departmentId)}</Td>
                     <Td className="whitespace-nowrap text-ink-700">{lk.userName(t.assignedById)}</Td>
                     <Td>
                       <PriorityBadge p={t.priority} />
@@ -314,7 +272,7 @@ export default function Tickets() {
                     </Td>
                     <Td className="whitespace-nowrap text-ink-700 tabular">{fmtDate(t.createdAt)}</Td>
                     <Td className={cx('whitespace-nowrap tabular', isOverdue(t) ? 'font-medium text-red-700' : 'text-ink-700')}>{fmtDate(t.dueDate)}</Td>
-                    <Td className="whitespace-nowrap text-ink-500">{timeAgo(t.updatedAt)}</Td>
+                    <Td className="hidden whitespace-nowrap text-ink-500 2xl:table-cell">{timeAgo(t.updatedAt)}</Td>
                     <Td className="text-right">
                       <Button
                         size="sm"

@@ -10,6 +10,11 @@ export const loginSchema = z.object({
   password: z.string().min(1, 'Password is required'),
 });
 
+export const emailOnlySchema = loginSchema.pick({ email: true });
+export const loginCodeSchema = emailOnlySchema.extend({
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code from the email'),
+});
+
 export const passwordRule = z
   .string()
   .min(8, 'Use at least 8 characters')
@@ -26,9 +31,7 @@ export const taskFormSchema = z
     title: z.string().trim().min(1, 'Task title is required').min(5, 'Use at least 5 characters').max(200),
     description: z.string().trim().min(1, 'Description is required').max(10_000),
     instructions: z.string().trim().max(5_000).default(''),
-    departmentId: z.string().min(1, 'Select a department'),
     assigneeIds: z.array(z.string()).min(1, 'Assign at least one employee').max(100),
-    category: z.string().min(1, 'Select a category'),
     priority,
     startDate: ymd.or(z.literal('')).refine((v) => !!v, 'Start date is required'),
     dueDate: ymd.or(z.literal('')).refine((v) => !!v, 'Due date is required'),
@@ -51,7 +54,6 @@ export const editTicketSchema = z
     title: z.string().trim().min(1, 'Title is required').max(200),
     description: z.string().trim().min(1, 'Description is required').max(10_000),
     instructions: z.string().trim().max(5_000).default(''),
-    category: z.string().min(1),
     priority,
     startDate: ymd,
     dueDate: ymd,
@@ -67,6 +69,10 @@ export const commentSchema = z.object({
   text: z.string().trim().min(1, 'Comment cannot be empty').max(5_000),
 });
 
+export const messageSchema = z.object({
+  text: z.string().trim().min(1, 'Message cannot be empty').max(4_000, 'Message is too long (4,000 characters at most)'),
+});
+
 export const submitSchema = z.object({
   note: z.string().trim().min(1, 'A completion note is required').max(5_000),
 });
@@ -80,28 +86,13 @@ export const rejectSchema = z.object({
   instructions: z.string().trim().max(5_000).default(''),
 });
 
-export const userSchema = z
-  .object({
-    name: z.string().trim().min(1, 'Name is required').max(120),
-    email: z.string().trim().toLowerCase().email('Enter a valid email'),
-    empCode: z.string().trim().min(1, 'Employee ID is required').max(40),
-    role: z.enum(['super_admin', 'manager', 'employee']),
-    departmentId: z.string().min(1, 'Select a department'),
-    designation: z.string().trim().max(120).default(''),
-    managerId: z.string().nullable().optional(),
-    managedDeptIds: z.array(z.string()).default([]),
-    phone: z.string().trim().max(40).optional().default(''),
-  })
-  .refine((u) => u.role !== 'manager' || u.managedDeptIds.length > 0, {
-    message: 'Managers need at least one authorised department',
-    path: ['managedDeptIds'],
-  });
-
-export const departmentSchema = z.object({
-  name: z.string().trim().min(1, 'Department name is required').max(80),
-  code: z.string().trim().min(1, 'Department code is required').max(10).transform((s) => s.toUpperCase()),
-  headId: z.string().nullable().optional(),
-  description: z.string().trim().max(500).default(''),
+export const userSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(120),
+  email: z.string().trim().toLowerCase().email('Enter a valid email'),
+  empCode: z.string().trim().min(1, 'Employee ID is required').max(40),
+  role: z.enum(['super_admin', 'employee']),
+  designation: z.string().trim().max(120).default(''),
+  phone: z.string().trim().max(40).optional().default(''),
 });
 
 export const settingsSchema = z
@@ -114,7 +105,6 @@ export const settingsSchema = z
     ticketPrefix: z.string().regex(/^[A-Z0-9-]{2,16}$/, 'Prefix: 2–16 capital letters, digits or hyphens'),
     ticketPadding: z.coerce.number().int().min(3, 'Padding must be between 3 and 8 digits').max(8, 'Padding must be between 3 and 8 digits'),
     nextSeq: z.coerce.number().int().min(1),
-    categories: z.array(z.string().trim().min(1).max(60)).min(1, 'Keep at least one category'),
     priorities: z
       .array(z.object({ key: priority, label: z.string().trim().min(1).max(30), targetDays: z.coerce.number().int().min(0).max(365) }))
       .length(4),

@@ -4,13 +4,13 @@ import {
   AlertTriangle,
   Bell,
   BarChart3,
-  Building2,
   ChevronDown,
   ChevronRight,
   LayoutDashboard,
   ListChecks,
   LogOut,
   Menu,
+  MessageSquare,
   PlusSquare,
   Search,
   Settings as SettingsIcon,
@@ -22,12 +22,13 @@ import {
 } from 'lucide-react';
 import { can, canApproveTicket, ROLE_LABELS, visiblePeople } from '@vfi/shared';
 import { api } from '@/api/client';
-import { useLookup, useNotifications, useTickets, useUsers } from '@/api/hooks';
+import { useConversations, useLookup, useNotifications, useTickets, useUsers } from '@/api/hooks';
 import { useAuth, useMe } from '@/auth/AuthContext';
 import { Avatar, Button } from '@/components/ui';
 import { useRun } from '@/components/ui/toast';
 import { cx, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useTicketsPath } from '@/lib/ticket-filters';
 
 export function Logo({ inverted }: { inverted?: boolean }) {
   return (
@@ -55,23 +56,26 @@ function useNavItems() {
   const me = useMe();
   const { tickets } = useTickets();
   const notifications = useNotifications();
+  const { conversations } = useConversations();
+  const ticketsPath = useTicketsPath();
   return useMemo(() => {
+    const unreadMessages = conversations.reduce((n, c) => n + c.unread, 0);
     const unread = notifications.filter((n) => !n.read).length;
     const pending = tickets.filter((t) => t.status === 'awaiting_approval' && canApproveTicket(me, t)).length;
     const mine = tickets.filter((t) => t.assigneeId === me.id && (t.status === 'new' || t.status === 'revision_required')).length;
     return [
       { key: 'overview', to: paths.overview, label: 'Overview', icon: LayoutDashboard },
-      can(me, 'view_team_tickets') && { key: 'tickets', to: paths.tickets, label: me.role === 'manager' ? 'Team Tickets' : 'All Tickets', icon: TicketIcon },
+      can(me, 'view_team_tickets') && { key: 'tickets', to: ticketsPath, label: 'All Tickets', icon: TicketIcon },
       can(me, 'has_own_tasks') && { key: 'my-tasks', to: paths.myTasks, label: 'My Tasks', icon: ListChecks, badge: mine },
       can(me, 'create_task') && { key: 'create', to: paths.create, label: 'Create Task', icon: PlusSquare },
       can(me, 'approve') && { key: 'approvals', to: paths.approvals, label: 'Approvals', icon: ShieldCheck, badge: pending },
-      me.role !== 'employee' && { key: 'employees', to: paths.employees, label: me.role === 'manager' ? 'My Team' : 'Employees', icon: Users },
-      me.role !== 'employee' && { key: 'departments', to: paths.departments, label: 'Departments', icon: Building2 },
+      me.role !== 'employee' && { key: 'employees', to: paths.employees, label: 'Employees', icon: Users },
       can(me, 'view_reports') && { key: 'reports', to: paths.reports, label: 'Reports & Analytics', icon: BarChart3 },
+      { key: 'messages', to: paths.messages, label: 'Messages', icon: MessageSquare, badge: unreadMessages },
       { key: 'notifications', to: paths.notifications, label: 'Notifications', icon: Bell, badge: unread },
       { key: 'settings', to: paths.settings, label: 'Settings', icon: SettingsIcon },
     ].filter(Boolean) as { key: string; to: string; label: string; icon: typeof Bell; badge?: number }[];
-  }, [me, tickets, notifications]);
+  }, [me, tickets, notifications, conversations, ticketsPath]);
 }
 
 function useActiveKey() {
@@ -85,7 +89,6 @@ function useActiveKey() {
 function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
   const { logout } = useAuth();
-  const lk = useLookup();
   const items = useNavItems();
   const active = useActiveKey();
   const go = useGo();
@@ -109,7 +112,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <it.icon className={cx('h-4 w-4', active === it.key ? 'text-accent' : 'text-ink-400 group-hover:text-ink-500')} strokeWidth={1.9} />
             <span className="flex-1 text-left">{it.label}</span>
             {!!it.badge && (
-              <span className={cx('rounded-full px-1.5 text-[11px] leading-[18px] tabular', it.key === 'notifications' ? 'bg-accent text-white' : 'bg-ink/[0.07] text-ink-700')}>
+              <span className={cx('rounded-full px-1.5 text-[11px] leading-[18px] tabular', it.key === 'notifications' || it.key === 'messages' ? 'bg-accent text-white' : 'bg-ink/[0.07] text-ink-700')}>
                 {it.badge}
               </span>
             )}
@@ -122,7 +125,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-medium text-ink">{me.name}</div>
             <div className="truncate text-[11.5px] text-ink-500">
-              {ROLE_LABELS[me.role]} · {lk.deptName(me.departmentId)}
+              {[ROLE_LABELS[me.role], me.designation].filter(Boolean).join(' · ')}
             </div>
           </div>
         </div>
@@ -154,8 +157,8 @@ const PAGE_LABELS: Record<string, string> = {
   create: 'Create Task',
   approvals: 'Approvals',
   employees: 'Employees',
-  departments: 'Departments',
   reports: 'Reports & Analytics',
+  messages: 'Messages',
   notifications: 'Notifications',
   settings: 'Settings',
 };
@@ -169,13 +172,12 @@ function useBreadcrumbs() {
   const home = { label: 'VFI Pulse', to: paths.overview };
   if (seg === 'tickets' && id) {
     const t = tickets.find((x) => x.id === id || x.ticketNo === id);
-    const parent = me.role === 'employee' ? { label: 'My Tasks', to: paths.myTasks } : { label: me.role === 'manager' ? 'Team Tickets' : 'All Tickets', to: paths.tickets };
+    const parent = me.role === 'employee' ? { label: 'My Tasks', to: paths.myTasks } : { label: 'All Tickets', to: paths.tickets };
     return [home, parent, { label: t?.ticketNo || 'Ticket' }];
   }
-  if (seg === 'employees' && id) return [home, { label: me.role === 'manager' ? 'My Team' : 'Employees', to: paths.employees }, { label: lk.userName(id) }];
-  let label = PAGE_LABELS[seg || 'overview'] ?? 'VFI Pulse';
-  if (seg === 'tickets' && me.role === 'manager') label = 'Team Tickets';
-  if (seg === 'employees' && me.role === 'manager') label = 'My Team';
+  if (seg === 'employees' && id) return [home, { label: 'Employees', to: paths.employees }, { label: lk.userName(id) }];
+  if (seg === 'messages' && id) return [home, { label: 'Messages', to: paths.messages }, { label: lk.userName(id) }];
+  const label = PAGE_LABELS[seg || 'overview'] ?? 'VFI Pulse';
   return [home, { label }];
 }
 
@@ -328,7 +330,6 @@ function NotificationBell() {
 function AccountMenu() {
   const me = useMe();
   const { logout } = useAuth();
-  const lk = useLookup();
   const go = useGo();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -355,7 +356,7 @@ function AccountMenu() {
               <div className="truncate text-[13px] font-medium">{me.name}</div>
               <div className="truncate text-[12px] text-ink-500">{me.email}</div>
               <div className="truncate text-[11.5px] text-ink-400">
-                {ROLE_LABELS[me.role]} · {lk.deptName(me.departmentId)}
+                {[ROLE_LABELS[me.role], me.designation].filter(Boolean).join(' · ')}
               </div>
             </div>
           </div>

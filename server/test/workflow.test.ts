@@ -5,7 +5,8 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { addDays, toYMD } from '@vfi/shared';
 import { createApp } from '../src/app';
-import { Department, Notification, SettingsModel, Ticket, User } from '../src/db/models';
+import { LoginCode, Message, Notification, SettingsModel, Ticket, User } from '../src/db/models';
+import { setMailSender, type Mail } from '../src/services/mail.service';
 import { runDueDateCheck } from '../src/services/ticket.service';
 
 let mongo: MongoMemoryServer;
@@ -16,6 +17,8 @@ const today = toYMD(new Date());
 const inDays = (n: number) => toYMD(addDays(new Date(), n));
 
 let ids: Record<string, string> = {};
+let mails: Mail[] = [];
+const mailsTo = (key: string) => mails.filter((m) => m.to === `${key}@vfigroup.org`).map((m) => m.subject);
 
 async function makeUser(key: string, data: Record<string, unknown>) {
   const u = await User.create({
@@ -23,7 +26,6 @@ async function makeUser(key: string, data: Record<string, unknown>) {
     name: `${key[0].toUpperCase()}${key.slice(1)} Person`,
     email: `${key}@vfigroup.org`,
     passwordHash: await bcrypt.hash(PASSWORD, 4),
-    mustChangePassword: false,
     ...data,
   });
   ids[key] = u._id;
@@ -36,13 +38,15 @@ async function login(key: string) {
   return agent;
 }
 
+const requestCode = (key: string) => request(app).post('/api/auth/login/code').send({ email: `${key}@vfigroup.org` });
+const verifyCode = (key: string, code: string) => request(app).post('/api/auth/login/code/verify').send({ email: `${key}@vfigroup.org`, code });
+const codeFor = (key: string) => /^\d{6}$/m.exec(mails.filter((m) => m.to === `${key}@vfigroup.org`).at(-1)!.text)![0];
+
 const taskForm = (over: Record<string, unknown> = {}) => ({
   title: 'Prepare monthly sales report',
   description: 'Zone-wise primary and secondary sales.',
   instructions: '',
-  departmentId: ids.mkt,
   assigneeIds: [ids.emp1],
-  category: 'Reporting',
   priority: 'high',
   startDate: today,
   dueDate: inDays(3),
@@ -64,16 +68,13 @@ beforeEach(async () => {
   await mongoose.connection.db!.dropDatabase();
   await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()));
   ids = {};
-  const mkt = await Department.create({ name: 'Marketing', code: 'MKT' });
-  const fin = await Department.create({ name: 'Finance', code: 'FIN' });
-  ids.mkt = mkt._id;
-  ids.fin = fin._id;
-  await makeUser('admin', { role: 'super_admin', departmentId: ids.mkt });
-  await makeUser('mgr', { role: 'manager', departmentId: ids.mkt, managedDeptIds: [ids.mkt] });
-  await makeUser('finmgr', { role: 'manager', departmentId: ids.fin, managedDeptIds: [ids.fin] });
-  await makeUser('emp1', { role: 'employee', departmentId: ids.mkt, managerId: ids.mgr });
-  await makeUser('emp2', { role: 'employee', departmentId: ids.mkt, managerId: ids.mgr });
-  await makeUser('finemp', { role: 'employee', departmentId: ids.fin, managerId: ids.finmgr });
+  mails = [];
+  setMailSender(async (m) => mails.push(m));
+  await makeUser('admin', { role: 'super_admin' });
+  await makeUser('boss', { role: 'super_admin' });
+  await makeUser('emp1', { role: 'employee' });
+  await makeUser('emp2', { role: 'employee' });
+  await makeUser('emp3', { role: 'employee' });
 });
 
 describe('authentication', () => {
@@ -87,15 +88,57 @@ describe('authentication', () => {
     expect(me.body.user.passwordHash).toBeUndefined();
   });
 
-  it('requires a password change before using the app, then lets the user in', async () => {
-    await User.updateOne({ _id: ids.emp1 }, { mustChangePassword: true });
-    const agent = await login('emp1');
-    const blocked = await agent.get('/api/tickets');
-    expect(blocked.status).toBe(403);
-    expect(blocked.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
-    const changed = await agent.post('/api/auth/change-password').send({ currentPassword: PASSWORD, newPassword: 'NewPassw0rd' });
-    expect(changed.status).toBe(200);
-    expect((await agent.get('/api/tickets')).status).toBe(200);
+  it('signs in with an emailed code that works once', async () => {
+    await requestCode('emp1');
+    const code = codeFor('emp1');
+    expect((await verifyCode('emp2', code)).status).toBe(401); // someone else's code
+    const ok = await verifyCode('emp1', code);
+    expect(ok.status).toBe(200);
+    expect(ok.body.user.email).toBe('emp1@vfigroup.org');
+    const cookie = ok.headers['set-cookie'];
+    expect((await request(app).get('/api/tickets').set('Cookie', cookie)).status).toBe(200);
+    expect((await verifyCode('emp1', code)).status).toBe(401);
+  });
+
+  it('limits guesses, expiry and how often codes are sent', async () => {
+    await requestCode('emp1');
+    const code = codeFor('emp1');
+    const wrong = code === '000000' ? '111111' : '000000';
+    await Promise.all(Array.from({ length: 5 }, () => verifyCode('emp1', wrong)));
+    expect((await verifyCode('emp1', code)).status).toBe(401);
+
+    await requestCode('emp1'); // too soon after the last one
+    expect(mailsTo('emp1')).toHaveLength(1);
+
+    const age = (ms: number) => LoginCode.updateOne({ _id: ids.emp1 }, { $set: { sentAt: new Date(Date.now() - ms) } });
+    await age(60_000);
+    await requestCode('emp1');
+    await LoginCode.updateOne({ _id: ids.emp1 }, { $set: { expiresAt: new Date(Date.now() - 1) } });
+    expect((await verifyCode('emp1', codeFor('emp1'))).status).toBe(401);
+
+    for (let i = 0; i < 6; i++) {
+      await age(60_000);
+      await requestCode('emp1');
+    }
+    expect(mailsTo('emp1')).toHaveLength(5);
+  });
+
+  it('does not reveal which accounts exist, and sends nothing to deactivated ones', async () => {
+    await User.updateOne({ _id: ids.emp2 }, { status: 'inactive' });
+    for (const key of ['nobody', 'emp2']) expect((await requestCode(key)).body).toEqual({ ok: true });
+    expect(mails).toHaveLength(0);
+    await requestCode('emp1');
+    const code = codeFor('emp1');
+    await User.updateOne({ _id: ids.emp1 }, { status: 'inactive' });
+    expect((await verifyCode('emp1', code)).status).toBe(401);
+    expect((await LoginCode.findById(ids.emp1).lean())!.codeHash).not.toBe(code);
+  });
+
+  it('turns code sign-in off when email is not set up', async () => {
+    expect((await request(app).get('/api/auth/login/options')).body).toEqual({ code: true });
+    setMailSender(null);
+    expect((await request(app).get('/api/auth/login/options')).body).toEqual({ code: false });
+    expect((await requestCode('emp1')).status).toBe(503);
   });
 
   it('blocks deactivated users and revokes their session', async () => {
@@ -110,8 +153,8 @@ describe('authentication', () => {
 
 describe('creating tasks', () => {
   it('gives each assignee their own numbered ticket in one group and notifies them', async () => {
-    const mgr = await login('mgr');
-    const res = await mgr.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2] }));
+    const boss = await login('boss');
+    const res = await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2] }));
     expect(res.status).toBe(201);
     const [a, b] = res.body.tickets;
     expect(a.ticketNo).toBe(`VFI-TKT-${year}-0001`);
@@ -122,28 +165,32 @@ describe('creating tasks', () => {
     expect(await Notification.countDocuments({ type: 'assigned' })).toBe(2);
   });
 
-  it('enforces assignment scope and permissions', async () => {
-    const mgr = await login('mgr');
-    const out = await mgr.post('/api/tickets').send(taskForm({ assigneeIds: [ids.finemp] }));
-    expect(out.status).toBe(400);
-    expect(out.body.error).toBe('Finemp Person is outside your assignment scope');
-    const emp = await login('emp1');
-    const denied = await emp.post('/api/tickets').send(taskForm());
+  it('lets an Admin assign to any active employee, and nobody else assign at all', async () => {
+    const boss = await login('boss');
+    const all = await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2, ids.emp3] }));
+    expect(all.status).toBe(201);
+    await User.updateOne({ _id: ids.emp2 }, { status: 'inactive' });
+    for (const id of [ids.emp2, ids.admin]) {
+      const res = await boss.post('/api/tickets').send(taskForm({ assigneeIds: [id] }));
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('cannot be assigned tasks');
+    }
+    const denied = await (await login('emp1')).post('/api/tickets').send(taskForm());
     expect(denied.status).toBe(403);
     expect(denied.body.error).toBe('You do not have permission to create tasks');
   });
 
   it('validates the form like the prototype', async () => {
-    const mgr = await login('mgr');
-    const res = await mgr.post('/api/tickets').send(taskForm({ title: 'abc', dueDate: inDays(-5) }));
+    const boss = await login('boss');
+    const res = await boss.post('/api/tickets').send(taskForm({ title: 'abc', dueDate: inDays(-5) }));
     expect(res.status).toBe(400);
     expect(res.body.details.title).toBe('Use at least 5 characters');
     expect(res.body.details.dueDate).toBe('Due date cannot be before the start date');
   });
 
   it('never issues duplicate ticket numbers under concurrent creation', async () => {
-    const mgr = await login('mgr');
-    const results = await Promise.all(Array.from({ length: 6 }, () => mgr.post('/api/tickets').send(taskForm())));
+    const boss = await login('boss');
+    const results = await Promise.all(Array.from({ length: 6 }, () => boss.post('/api/tickets').send(taskForm())));
     expect(results.every((r) => r.status === 201)).toBe(true);
     const nos = results.map((r) => r.body.tickets[0].ticketNo);
     expect(new Set(nos).size).toBe(6);
@@ -152,10 +199,10 @@ describe('creating tasks', () => {
 
 describe('ticket lifecycle', () => {
   it('runs start → progress → submit → reject → resubmit → approve with the right guards', async () => {
-    const mgr = await login('mgr');
+    const boss = await login('boss');
     const emp = await login('emp1');
     const other = await login('emp2');
-    const created = await mgr.post('/api/tickets').send(taskForm());
+    const created = await boss.post('/api/tickets').send(taskForm());
     const id = created.body.tickets[0].id;
 
     expect((await other.post(`/api/tickets/${id}/start`)).body.error).toBe('Only the assigned employee can start this task');
@@ -167,7 +214,7 @@ describe('ticket lifecycle', () => {
     expect(started.body.ticket.status).toBe('in_progress');
     expect(started.body.ticket.progress).toBe(5);
     expect((await emp.post(`/api/tickets/${id}/start`)).body.error).toBe('This task has already been started');
-    expect(await Notification.countDocuments({ userId: ids.mgr, type: 'status_changed' })).toBe(1);
+    expect(await Notification.countDocuments({ userId: ids.boss, type: 'status_changed' })).toBe(1);
 
     const prog = await emp.post(`/api/tickets/${id}/progress`).send({ progress: 40, note: 'Draft ready' });
     expect(prog.body.ticket.progress).toBe(40);
@@ -189,16 +236,16 @@ describe('ticket lifecycle', () => {
 
     // download the deliverable as the manager
     const fileId = sub.body.ticket.submissions[0].attachments[0].id;
-    const dl = await mgr.get(`/api/tickets/${id}/files/${fileId}`);
+    const dl = await boss.get(`/api/tickets/${id}/files/${fileId}`);
     expect(dl.status).toBe(200);
     expect(dl.text).toContain('a,b');
 
     expect((await emp.post(`/api/tickets/${id}/approve`).send({})).body.error).toBe('You cannot approve your own submission');
-    expect((await mgr.post(`/api/tickets/${id}/reject`).send({ reason: 'no' })).body.error).toBe(
+    expect((await boss.post(`/api/tickets/${id}/reject`).send({ reason: 'no' })).body.error).toBe(
       'A rejection reason is required (at least 5 characters)',
     );
 
-    const rej = await mgr.post(`/api/tickets/${id}/reject`).send({ reason: 'West zone numbers wrong', instructions: 'Re-pull from SAP' });
+    const rej = await boss.post(`/api/tickets/${id}/reject`).send({ reason: 'West zone numbers wrong', instructions: 'Re-pull from SAP' });
     expect(rej.body.ticket.status).toBe('revision_required');
     expect(rej.body.ticket.submissions[0].decision).toBe('rejected');
     expect(await Notification.countDocuments({ userId: ids.emp1, type: { $in: ['rejected', 'revision_requested'] } })).toBe(2);
@@ -208,26 +255,25 @@ describe('ticket lifecycle', () => {
     expect(resub.body.ticket.submissions).toHaveLength(2);
     expect(resub.body.ticket.activity.at(-1).message).toBe('Resubmitted for approval (round 2)');
 
-    const finDenied = await (await login('finmgr')).post(`/api/tickets/${id}/approve`).send({});
-    expect(finDenied.status).toBe(403);
+    expect((await other.post(`/api/tickets/${id}/approve`).send({})).status).toBe(403);
 
-    const ok = await mgr.post(`/api/tickets/${id}/approve`).send({ remarks: 'Good work' });
+    const ok = await boss.post(`/api/tickets/${id}/approve`).send({ remarks: 'Good work' });
     expect(ok.body.ticket.status).toBe('completed');
     expect(ok.body.ticket.completedAt).toBeTruthy();
     expect(ok.body.ticket.submissions[1].decision).toBe('approved');
 
     const locked = await emp.post(`/api/tickets/${id}/attachments`).attach('files', Buffer.from('x'), 'late.txt');
     expect(locked.body.error).toBe('Completed tickets are locked');
-    expect((await mgr.patch(`/api/tickets/${id}`).send({ ...taskForm(), title: 'Changed title' })).body.error).toBe('You cannot edit this ticket');
+    expect((await boss.patch(`/api/tickets/${id}`).send({ ...taskForm(), title: 'Changed title' })).body.error).toBe('You cannot edit this ticket');
   });
 
   it('records edits, resets due-date flags and rejects no-op edits', async () => {
-    const mgr = await login('mgr');
-    const id = (await mgr.post('/api/tickets').send(taskForm())).body.tickets[0].id;
+    const boss = await login('boss');
+    const id = (await boss.post('/api/tickets').send(taskForm())).body.tickets[0].id;
     await Ticket.updateOne({ _id: id }, { 'flags.dueSoonNotified': true });
-    const body = { title: 'Prepare monthly sales report', description: 'Zone-wise primary and secondary sales.', instructions: '', category: 'Reporting', priority: 'high', startDate: today, dueDate: inDays(3) };
-    expect((await mgr.patch(`/api/tickets/${id}`).send(body)).body.error).toBe('No changes to save');
-    const res = await mgr.patch(`/api/tickets/${id}`).send({ ...body, priority: 'urgent', dueDate: inDays(5) });
+    const body = { title: 'Prepare monthly sales report', description: 'Zone-wise primary and secondary sales.', instructions: '', priority: 'high', startDate: today, dueDate: inDays(3) };
+    expect((await boss.patch(`/api/tickets/${id}`).send(body)).body.error).toBe('No changes to save');
+    const res = await boss.patch(`/api/tickets/${id}`).send({ ...body, priority: 'urgent', dueDate: inDays(5) });
     expect(res.body.ticket.activity.at(-1).message).toBe(`Edited priority → Urgent, due date → ${inDays(5)}`);
     expect(res.body.ticket.flags.dueSoonNotified).toBe(false);
   });
@@ -235,21 +281,20 @@ describe('ticket lifecycle', () => {
 
 describe('visibility scope', () => {
   it('limits lists and detail access by role', async () => {
-    const mgr = await login('mgr');
-    await mgr.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2] }));
-    const fin = await login('finmgr');
-    await fin.post('/api/tickets').send(taskForm({ departmentId: ids.fin, assigneeIds: [ids.finemp] }));
+    const boss = await login('boss');
+    await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2] }));
 
-    const empList = (await (await login('emp1')).get('/api/tickets')).body.tickets;
+    const emp = await login('emp1');
+    const empList = (await emp.get('/api/tickets')).body.tickets;
     expect(empList).toHaveLength(1);
     expect(empList[0].assigneeId).toBe(ids.emp1);
     expect(empList[0].description).toBeUndefined();
 
-    expect((await mgr.get('/api/tickets')).body.tickets).toHaveLength(2);
-    expect((await (await login('admin')).get('/api/tickets')).body.tickets).toHaveLength(3);
+    // Every Admin sees every ticket, whoever created it.
+    const all = (await (await login('admin')).get('/api/tickets')).body.tickets;
+    expect(all).toHaveLength(2);
 
-    const finTicket = (await fin.get('/api/tickets')).body.tickets[0];
-    const denied = await mgr.get(`/api/tickets/${finTicket.id}`);
+    const denied = await emp.get(`/api/tickets/${all.find((t: any) => t.assigneeId === ids.emp2).id}`);
     expect(denied.status).toBe(403);
     expect(denied.body.error).toBe("You don't have access to this ticket");
   });
@@ -267,20 +312,20 @@ describe('visibility scope', () => {
 
 describe('due-date job', () => {
   it('marks overdue tickets once and notifies assignee and approvers', async () => {
-    const mgr = await login('mgr');
-    const res = await mgr.post('/api/tickets').send(taskForm({ startDate: inDays(-5), dueDate: inDays(-1) }));
+    const boss = await login('boss');
+    const res = await boss.post('/api/tickets').send(taskForm({ startDate: inDays(-5), dueDate: inDays(-1) }));
     const id = res.body.tickets[0].id;
     expect(await runDueDateCheck()).toBe(1);
     const t = await Ticket.findById(id).lean();
     expect(t!.flags!.overdueNotified).toBe(true);
     expect(t!.activity.at(-1)!.message).toBe(`Marked overdue — due date ${inDays(-1)} passed`);
-    expect(await Notification.countDocuments({ type: 'overdue', userId: { $in: [ids.emp1, ids.mgr] } })).toBe(2);
+    expect(await Notification.countDocuments({ type: 'overdue', userId: { $in: [ids.emp1, ids.boss] } })).toBe(2);
     expect(await runDueDateCheck()).toBe(0);
   });
 
   it('sends a single deadline-approaching alert for tickets due today', async () => {
-    const mgr = await login('mgr');
-    await mgr.post('/api/tickets').send(taskForm({ dueDate: today }));
+    const boss = await login('boss');
+    await boss.post('/api/tickets').send(taskForm({ dueDate: today }));
     expect(await runDueDateCheck()).toBe(1);
     expect(await Notification.countDocuments({ type: 'due_soon', userId: ids.emp1 })).toBe(1);
     expect(await runDueDateCheck()).toBe(0);
@@ -288,16 +333,16 @@ describe('due-date job', () => {
 
   it('respects notification preferences', async () => {
     await User.updateOne({ _id: ids.emp1 }, { $set: { 'notificationPrefs.assigned': false } });
-    const mgr = await login('mgr');
-    await mgr.post('/api/tickets').send(taskForm());
+    const boss = await login('boss');
+    await boss.post('/api/tickets').send(taskForm());
     expect(await Notification.countDocuments({ type: 'assigned' })).toBe(0);
   });
 });
 
 describe('settings', () => {
   it('refuses a next ticket number that would create duplicates', async () => {
-    const mgr = await login('mgr');
-    await mgr.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2] }));
+    const boss = await login('boss');
+    await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2] }));
     const admin = await login('admin');
     const bad = await admin.patch('/api/settings').send({ nextSeq: 2 });
     expect(bad.body.error).toBe('Next number must be greater than 2 to avoid duplicates');
@@ -305,9 +350,165 @@ describe('settings', () => {
     expect(badPrefix.body.error).toBe('Prefix: 2–16 capital letters, digits or hyphens');
     const ok = await admin.patch('/api/settings').send({ nextSeq: 100, ticketPrefix: 'VFI-T' });
     expect(ok.status).toBe(200);
-    const next = await mgr.post('/api/tickets').send(taskForm());
+    const next = await boss.post('/api/tickets').send(taskForm());
     expect(next.body.tickets[0].ticketNo).toBe(`VFI-T-${year}-0100`);
-    expect((await mgr.patch('/api/settings').send({ nextSeq: 500 })).status).toBe(403);
+    expect((await (await login('emp1')).patch('/api/settings').send({ nextSeq: 500 })).status).toBe(403);
     expect(await SettingsModel.countDocuments()).toBe(1);
+  });
+});
+
+describe('direct messages', () => {
+  it('delivers a message, counts it as unread, and clears it once read', async () => {
+    const a = await login('emp1');
+    const b = await login('emp3');
+    const sent = await a.post(`/api/messages/${ids.emp3}`).send({ text: '  Hello there  ' });
+    expect(sent.status).toBe(201);
+    expect(sent.body.message).toMatchObject({ fromId: ids.emp1, toId: ids.emp3, text: 'Hello there', readAt: null });
+    expect(sent.body.message.pair).toBeUndefined();
+
+    const list = await b.get('/api/messages');
+    expect(list.body.conversations).toHaveLength(1);
+    expect(list.body.conversations[0]).toMatchObject({ userId: ids.emp1, unread: 1 });
+    // The sender's own message is never unread for the sender, and they cannot mark it read.
+    expect((await a.get('/api/messages')).body.conversations[0]).toMatchObject({ userId: ids.emp3, unread: 0 });
+    await a.post(`/api/messages/${ids.emp3}/read`);
+    expect((await b.get('/api/messages')).body.conversations[0].unread).toBe(1);
+
+    await b.post(`/api/messages/${ids.emp1}/read`);
+    expect((await b.get('/api/messages')).body.conversations[0].unread).toBe(0);
+    expect((await a.get(`/api/messages/${ids.emp3}`)).body.messages[0].readAt).toBeTruthy();
+  });
+
+  it('keeps a conversation private to its two people, even from an Admin', async () => {
+    const a = await login('emp1');
+    await a.post(`/api/messages/${ids.emp2}`).send({ text: 'Private' });
+    const admin = await login('admin');
+    expect((await admin.get('/api/messages')).body.conversations).toEqual([]);
+    for (const id of [ids.emp1, ids.emp2, `${ids.emp1}:${ids.emp2}`]) {
+      expect((await admin.get(`/api/messages/${id}`)).body.messages).toEqual([]);
+    }
+    expect((await request(app).get('/api/messages')).status).toBe(401);
+  });
+
+  it('rejects empty, oversized, self-addressed, unknown and inactive recipients', async () => {
+    const a = await login('emp1');
+    await User.updateOne({ _id: ids.emp2 }, { status: 'inactive' });
+    expect((await a.post(`/api/messages/${ids.boss}`).send({ text: '   ' })).status).toBe(400);
+    expect((await a.post(`/api/messages/${ids.boss}`).send({ text: 'x'.repeat(4001) })).status).toBe(400);
+    expect((await a.post(`/api/messages/${ids.emp1}`).send({ text: 'me' })).status).toBe(400);
+    expect((await a.post('/api/messages/nobody').send({ text: 'hi' })).status).toBe(404);
+    expect((await a.post(`/api/messages/${ids.emp2}`).send({ text: 'hi' })).status).toBe(400);
+  });
+
+  it('pages through a long conversation in order without gaps or repeats', async () => {
+    const a = await login('emp1');
+    const pair = [ids.emp1, ids.boss].sort().join(':');
+    for (let i = 1; i <= 120; i++) await Message.create({ pair, fromId: i % 2 ? ids.emp1 : ids.boss, toId: i % 2 ? ids.boss : ids.emp1, text: `m${i}` });
+    let all: string[] = [];
+    let before = '';
+    for (let page = 0; page < 5; page++) {
+      const r = await a.get(`/api/messages/${ids.boss}${before ? `?before=${before}` : ''}`);
+      all = [...r.body.messages.map((m: { text: string }) => m.text), ...all];
+      if (!r.body.hasMore) break;
+      before = r.body.messages[0].id;
+    }
+    expect(all).toEqual(Array.from({ length: 120 }, (_, i) => `m${i + 1}`));
+  });
+});
+
+describe('users', () => {
+  const person = { name: 'New Person', email: 'new@vfigroup.org', empCode: 'E-new', role: 'employee' };
+
+  it('lets an Admin add an employee with no department, who can be assigned work straight away', async () => {
+    const boss = await login('boss');
+    const res = await boss.post('/api/users').send(person);
+    expect(res.status).toBe(201);
+    expect(res.body.tempPassword).toBeTruthy();
+    expect((await boss.post('/api/tickets').send(taskForm({ assigneeIds: [res.body.user.id] }))).status).toBe(201);
+    expect((await (await login('emp1')).post('/api/users').send({ ...person, email: 'x@vfigroup.org', empCode: 'x' })).status).toBe(403);
+  });
+
+  it('emails the password, which works without a forced change', async () => {
+    const boss = await login('boss');
+    const { user, tempPassword, emailed } = (await boss.post('/api/users').send(person)).body;
+    expect(emailed).toBe(true);
+    expect(mailsTo('new')).toEqual(['Your VFI Pulse account is ready']);
+    expect(mails[0].text).toContain(`Password: ${tempPassword}`);
+    const agent = request.agent(app);
+    expect((await agent.post('/api/auth/login').send({ email: person.email, password: tempPassword })).status).toBe(200);
+    expect((await agent.get('/api/tickets')).status).toBe(200);
+
+    const reset = (await boss.post(`/api/users/${user.id}/reset-password`)).body;
+    expect(mails.at(-1)!.text).toContain(`Password: ${reset.tempPassword}`);
+    expect((await agent.get('/api/tickets')).status).toBe(401);
+
+    setMailSender(null);
+    expect((await boss.post('/api/users').send({ ...person, email: 'n2@vfigroup.org', empCode: 'E-n2' })).body.emailed).toBe(false);
+  });
+
+  it('only knows two roles', async () => {
+    const boss = await login('boss');
+    expect((await boss.post('/api/users').send({ ...person, role: 'manager' })).status).toBe(400);
+    expect((await boss.patch(`/api/users/${ids.emp1}`).send({ role: 'super_admin' })).body.user.role).toBe('super_admin');
+    expect((await boss.patch(`/api/users/${ids.boss}`).send({ role: 'employee' })).status).toBe(400);
+  });
+});
+
+describe('email', () => {
+  it('mails the employee and the assigner through the whole workflow', async () => {
+    const boss = await login('boss');
+    const emp = await login('emp1');
+    const t = (await boss.post('/api/tickets').send(taskForm({ title: 'Print <b>banner</b>' }))).body.tickets[0];
+    expect(mailsTo('emp1')).toEqual([`New task assigned: Print <b>banner</b> (${t.ticketNo})`]);
+    expect(mailsTo('boss')).toEqual([`You assigned a task: Print <b>banner</b> (${t.ticketNo})`]);
+    expect(mailsTo('admin')).toEqual([]);
+    expect(mails[0].html).toContain(`/tickets/${t.id}`);
+    expect(mails[0].html).not.toContain('<b>banner');
+
+    mails = [];
+    await emp.post(`/api/tickets/${t.id}/start`);
+    await emp.post(`/api/tickets/${t.id}/submit`).field('data', JSON.stringify({ note: 'All done' }));
+    expect(mailsTo('boss').map((s) => s.split(':')[0])).toEqual(['Work started', 'Work submitted for approval']);
+    expect(mails[1].text).toContain('All done');
+
+    // A different Admin reviews it: both the employee and the assigner hear about it, once each.
+    mails = [];
+    const admin = await login('admin');
+    await admin.post(`/api/tickets/${t.id}/reject`).send({ reason: 'Wrong size', instructions: 'Use A3' });
+    expect(mailsTo('emp1')).toHaveLength(1);
+    expect(mailsTo('boss')).toHaveLength(1);
+    expect(mails[0].text).toContain('Use A3');
+    expect(mailsTo('admin')).toEqual([]);
+  });
+
+  it('sends the assigner one summary when a task goes to several people', async () => {
+    const boss = await login('boss');
+    await boss.post('/api/tickets').send(taskForm({ assigneeIds: [ids.emp1, ids.emp2, ids.emp3] }));
+    expect(mails).toHaveLength(4);
+    expect(mailsTo('boss')).toEqual(['You assigned 3 tasks: Prepare monthly sales report']);
+  });
+
+  it('never blocks the action when email fails or is switched off', async () => {
+    const boss = await login('boss');
+    setMailSender(async () => Promise.reject(new Error('mail server down')));
+    expect((await boss.post('/api/tickets').send(taskForm())).status).toBe(201);
+    setMailSender(null);
+    expect((await boss.post('/api/tickets').send(taskForm())).status).toBe(201);
+    expect((await boss.get('/api/settings')).body.settings.emailEnabled).toBe(false);
+  });
+
+  it('respects notification preferences', async () => {
+    await User.updateOne({ _id: ids.emp1 }, { $set: { 'notificationPrefs.assigned': false } });
+    await (await login('boss')).post('/api/tickets').send(taskForm());
+    expect(mailsTo('emp1')).toEqual([]);
+  });
+
+  it('asks every Admin to review when the assigner has left', async () => {
+    const t = (await (await login('boss')).post('/api/tickets').send(taskForm())).body.tickets[0];
+    await User.updateOne({ _id: ids.boss }, { status: 'inactive' });
+    const emp = await login('emp1');
+    await emp.post(`/api/tickets/${t.id}/start`);
+    await emp.post(`/api/tickets/${t.id}/submit`).field('data', JSON.stringify({ note: 'Done' }));
+    expect(mailsTo('admin')[0]).toContain('Work submitted for approval');
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2, FileText, Info, Plus, Save, Send, Trash2 } from 'lucide-react';
 import {
   addDays,
@@ -8,7 +8,6 @@ import {
   flattenZod,
   formatTicketNo,
   PRIORITIES,
-  scopeDeptIds,
   taskFormSchema,
   todayYMD,
   toYMD,
@@ -18,22 +17,21 @@ import {
   type Ticket,
 } from '@vfi/shared';
 import { api, formData } from '@/api/client';
-import { qk, useDepartments, useDrafts, useLookup, useSettings, useUsers } from '@/api/hooks';
+import { qk, useDrafts, useLookup, useSettings, useUsers } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
-import { Avatar, Button, Card, Field, FileDrop, Input, PageHeader, PeoplePicker, PriorityBadge, Select, Spinner, Textarea } from '@/components/ui';
+import { Avatar, Button, Card, Field, FileDrop, Input, PageHeader, PeoplePicker, PriorityBadge, Spinner, Textarea } from '@/components/ui';
 import { useRun, useToast } from '@/components/ui/toast';
 import { cx, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { putSaved, useSaved } from '@/lib/saved';
 
-const emptyForm = (departmentId: string, targetDays: number): TaskForm => ({
+const emptyForm = (targetDays: number): TaskForm => ({
   title: '',
   description: '',
-  departmentId,
   assigneeIds: [],
   priority: 'medium',
   startDate: todayYMD(),
   dueDate: toYMD(addDays(new Date(), targetDays)),
-  category: '',
   instructions: '',
 });
 
@@ -48,52 +46,55 @@ export default function CreateTask() {
   });
   if (draftId && draftsQ.isLoading) return <Spinner />;
   const draft = draftId ? draftsQ.data?.find((d) => d.id === draftId) : undefined;
-  return <CreateTaskForm key={draft?.id ?? 'new'} draft={draft} presetAssignee={params.get('assignee') ?? undefined} />;
+  return <CreateTaskForm key={draftId ?? 'new'} name={draftId ?? 'new'} draft={draft} presetAssignee={params.get('assignee') ?? undefined} />;
 }
 
-function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssignee?: string }) {
+function CreateTaskForm({ name, draft, presetAssignee }: { name: string; draft?: Draft; presetAssignee?: string }) {
   const me = useMe();
   const go = useGo();
   const lk = useLookup();
   const run = useRun();
   const toast = useToast();
   const users = useUsers();
-  const departments = useDepartments();
+  const qc = useQueryClient();
   const settings = useSettings();
   const drafts = useDrafts();
-  const [, setParams] = useSearchParams();
 
-  const myDepts = useMemo(() => {
-    const ids = scopeDeptIds(me, departments.map((d) => d.id));
-    return departments.filter((d) => ids.includes(d.id));
-  }, [me, departments]);
   const targetDays = (p: Priority) => settings.priorities.find((x) => x.key === p)?.targetDays ?? 7;
-  const defaultDept = myDepts.length === 1 ? myDepts[0].id : '';
 
-  const [form, setForm] = useState<TaskForm>(() => (draft?.form ? { ...emptyForm('', 7), ...draft.form } : emptyForm(defaultDept, targetDays('medium'))));
-  const [files, setFiles] = useState<File[]>([]);
-  const [draftId, setDraftId] = useState<string | undefined>(draft?.id);
+  // Everything typed here is kept until the task is created, even if you open another page.
+  const [saved, setSaved, clearForm] = useSaved(`task.${name}`, () => ({
+    form: draft?.form ? { ...emptyForm(7), ...draft.form } : emptyForm(targetDays('medium')),
+    dueTouched: !!draft,
+  }));
+  const { form, dueTouched } = saved;
+  const setForm = (change: (f: TaskForm) => TaskForm) => setSaved((s) => ({ ...s, form: change(s.form) }));
+  const [files, setFiles, clearFiles] = useSaved<File[]>(`task-files.${name}`, [], { memoryOnly: true });
+  const draftId = draft?.id;
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [dueTouched, setDueTouched] = useState(!!draft);
-  const [allDepts, setAllDepts] = useState(false);
   const [created, setCreated] = useState<Ticket[] | null>(null);
   const [busy, setBusy] = useState(false);
 
   const assignable = useMemo(() => assignableUsers(me, users), [me, users]);
-  const pickable = allDepts || !form.departmentId ? assignable : assignable.filter((u) => u.departmentId === form.departmentId);
 
-  // Fill defaults once reference data arrives (department for single-dept managers, preset assignee).
+  // Once people have loaded: apply the person chosen on a profile page, and refresh out-of-date dates.
   const initialised = useRef(false);
   useEffect(() => {
-    if (initialised.current || draft || !departments.length || !users.length) return;
+    if (initialised.current || draft || !users.length) return;
     initialised.current = true;
-    const preset = presetAssignee ? assignable.find((u) => u.id === presetAssignee) : undefined;
-    setForm((f) => ({
-      ...f,
-      departmentId: preset?.departmentId ?? (f.departmentId || defaultDept),
-      assigneeIds: preset ? [preset.id] : f.assigneeIds,
-    }));
-  }, [draft, departments.length, users.length, presetAssignee, assignable, defaultDept]);
+    const preset = assignable.find((u) => u.id === presetAssignee);
+    setForm((f) => {
+      const stale = f.dueDate < todayYMD();
+      if (!stale && (!preset || f.assigneeIds.includes(preset.id))) return f;
+      const fresh = emptyForm(targetDays(f.priority));
+      return {
+        ...f,
+        assigneeIds: preset && !f.assigneeIds.includes(preset.id) ? [preset.id] : f.assigneeIds,
+        startDate: stale ? fresh.startDate : f.startDate,
+        dueDate: stale ? fresh.dueDate : f.dueDate,
+      };
+    });
+  }, [draft, users.length, presetAssignee, assignable]);
 
   const set = <K extends keyof TaskForm>(k: K, v: TaskForm[K]) => {
     setForm((f) => ({ ...f, [k]: v }));
@@ -106,15 +107,6 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
       const start = form.startDate ? new Date(`${form.startDate}T00:00:00`) : new Date();
       set('dueDate', toYMD(addDays(start, targetDays(p))));
     }
-  };
-
-  const setDept = (id: string) => {
-    setForm((f) => ({
-      ...f,
-      departmentId: id,
-      assigneeIds: allDepts ? f.assigneeIds : f.assigneeIds.filter((a) => assignable.find((u) => u.id === a)?.departmentId === id),
-    }));
-    setErrors(({ departmentId: _d, ...rest }) => rest);
   };
 
   const preview = useMemo(() => {
@@ -146,8 +138,16 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
         title: t.length > 1 ? `${t.length} tickets created` : 'Ticket created',
         body: `${t[0].ticketNo}${t.length > 1 ? ` – ${t[t.length - 1].ticketNo}` : ''} · assignee notified`,
       });
+      clearForm();
+      clearFiles();
       setCreated(t);
     }
+  };
+
+  const reset = () => {
+    clearForm();
+    clearFiles();
+    setErrors({});
   };
 
   const saveDraft = async () => {
@@ -161,22 +161,26 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
       { title: 'Draft saved', body: 'No ticket number is used until you publish. Attachments are not saved with drafts.' },
       [['drafts']],
     );
-    if (res?.draft) setDraftId(res.draft.id);
+    if (!res?.draft || draftId) return;
+    // Carry on editing under the draft, so "Create Task" is free for the next one.
+    qc.setQueryData<Draft[]>(qk.drafts, (list = []) => [res.draft, ...list.filter((d) => d.id !== res.draft.id)]);
+    putSaved(me.id, `task-files.${res.draft.id}`, files);
+    clearForm();
+    clearFiles();
+    go(paths.createFromDraft(res.draft.id));
   };
 
   const deleteDraft = async (id: string) => {
     await run(() => api.del(`/drafts/${id}`), { title: 'Draft deleted' }, [['drafts']]);
-    if (id === draftId) setDraftId(undefined);
+    if (id === draftId) {
+      reset();
+      go(paths.create);
+    }
   };
 
   const createAnother = () => {
     setCreated(null);
-    setForm(emptyForm(defaultDept, targetDays('medium')));
-    setFiles([]);
-    setDraftId(undefined);
-    setDueTouched(false);
     setErrors({});
-    setParams({}, { replace: true });
     go(paths.create);
   };
 
@@ -189,7 +193,7 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
               <CheckCircle2 className="h-6 w-6 text-emerald-700" />
             </div>
             <h2 className="text-[18px] font-semibold">{created.length > 1 ? `${created.length} tickets created` : 'Ticket created'}</h2>
-            <p className="mt-1 text-[13.5px] text-ink-500">Each assignee has been notified in-app and the task is in their My Tasks list.</p>
+            <p className="mt-1 text-[13.5px] text-ink-500">{settings.emailEnabled ? 'Each assignee has been notified in-app and by email. You will get a confirmation email too.' : 'Each assignee has been notified in-app and the task is in their My Tasks list.'}</p>
           </div>
           <ul className="mt-3 divide-y divide-stone-line rounded-lg border border-stone-line">
             {created.map((t) => (
@@ -246,26 +250,6 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
                   className="min-h-[120px]"
                 />
               </Field>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Department" required error={errors.departmentId}>
-                  <Select value={form.departmentId} onChange={(e) => setDept(e.target.value)} invalid={!!errors.departmentId}>
-                    <option value="">Select department</option>
-                    {myDepts.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="Task category" required error={errors.category}>
-                  <Select value={form.category} onChange={(e) => set('category', e.target.value)} invalid={!!errors.category}>
-                    <option value="">Select category</option>
-                    {settings.categories.map((c) => (
-                      <option key={c}>{c}</option>
-                    ))}
-                  </Select>
-                </Field>
-              </div>
               <Field
                 label="Assigned employee(s)"
                 required
@@ -277,21 +261,15 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
                 }
               >
                 <PeoplePicker
-                  users={pickable}
+                  users={assignable}
                   value={form.assigneeIds}
                   onChange={(ids) => set('assigneeIds', ids)}
                   multi
                   invalid={!!errors.assigneeIds}
-                  subtitle={(u) => `${u.designation} · ${lk.deptName(u.departmentId)}`}
-                  placeholder={form.departmentId || allDepts ? 'Search by name or employee ID…' : 'Select a department first, or search all'}
+                  subtitle={(u) => u.designation || u.empCode}
+                  placeholder="Search by name or employee ID…"
                 />
               </Field>
-              {myDepts.length > 1 && (
-                <label className="-mt-2 inline-flex items-center gap-2 text-[12.5px] text-ink-700">
-                  <input type="checkbox" checked={allDepts} onChange={(e) => setAllDepts(e.target.checked)} className="accent-[#2F56A6]" />
-                  Show employees from all my departments
-                </label>
-              )}
               <Field label="Assigned by">
                 <div className="flex h-9 items-center gap-2 rounded-md border border-stone-line bg-ivory-100 px-3 text-[13.5px] text-ink-700">
                   <Avatar user={me} size={20} />
@@ -333,8 +311,8 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
                     value={form.dueDate}
                     min={form.startDate}
                     onChange={(e) => {
-                      setDueTouched(true);
                       set('dueDate', e.target.value);
+                      setSaved((s) => ({ ...s, dueTouched: true }));
                     }}
                     invalid={!!errors.dueDate}
                   />
@@ -355,8 +333,8 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
           </Card>
 
           <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-stone-line bg-white/95 px-4 py-3 shadow-card backdrop-blur md:mx-0 md:rounded-lg md:border">
-            <span className="mr-auto hidden text-[12.5px] text-ink-500 sm:block">{draftId ? 'Editing a saved draft' : 'Not saved yet'}</span>
-            <Button onClick={() => go(paths.tickets)}>Cancel</Button>
+            <span className="mr-auto hidden text-[12.5px] text-ink-500 sm:block">{draftId ? 'Editing a saved draft' : 'What you type is kept if you open another page'}</span>
+            <Button onClick={reset}>Clear form</Button>
             <Button icon={Save} onClick={saveDraft}>
               Save draft
             </Button>
@@ -382,7 +360,7 @@ function CreateTaskForm({ draft, presetAssignee }: { draft?: Draft; presetAssign
           </Card>
           <Card title="What happens next">
             <ol className="space-y-2.5 text-[13px] text-ink-700">
-              {['Unique ticket generated per assignee', 'Assignee notified in-app', 'Task appears in their My Tasks', 'Dashboards and reports update'].map((s, i) => (
+              {['Unique ticket generated per assignee', settings.emailEnabled ? 'Assignee notified in-app and by email' : 'Assignee notified in-app', 'Task appears in their My Tasks', 'Dashboards and reports update'].map((s, i) => (
                 <li key={i} className="flex gap-2.5">
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-stone-soft text-[11px] font-medium">{i + 1}</span>
                   {s}

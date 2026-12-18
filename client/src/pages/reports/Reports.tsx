@@ -1,13 +1,12 @@
-// Reports & Analytics — 7 report tabs with filters and CSV exports (prototype `lte`).
+// Reports & Analytics — 6 report tabs with filters and CSV exports (prototype `lte`).
 import { useMemo, useState } from 'react';
-import { AlarmClock, BarChart3, Building2, CheckCircle2, Download, Flag, RotateCcw, Timer, Users } from 'lucide-react';
+import { AlarmClock, BarChart3, CheckCircle2, Download, Flag, RotateCcw, Timer, Users } from 'lucide-react';
 import {
   addDays,
   avgCompletionHours,
   completedOnTime,
   dailySeries,
   daysUntilDue,
-  departmentStats,
   employeeStats,
   formatHours,
   hoursBetween,
@@ -17,7 +16,6 @@ import {
   PRIORITY_META,
   priorityStats,
   reviewEvents,
-  scopeDeptIds,
   STATUS_LABELS,
   STATUSES,
   statusCounts,
@@ -27,16 +25,16 @@ import {
   visiblePeople,
   type TicketListItem,
 } from '@vfi/shared';
-import { useDepartments, useLookup, useTickets, useUsers } from '@/api/hooks';
+import { useLookup, useTickets, useUsers } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
 import { CompletedOpenChart, CreatedVsCompletedChart, SimpleBarChart, StatusDonut } from '@/components/charts';
 import { Button, Card, CsvExportModal, EmptyState, Input, PageHeader, PriorityBadge, Select, Spinner, StatCard, StatusBadge, Td, Th } from '@/components/ui';
 import { cx, fmtDate, fmtDateTime, toCsv } from '@/lib/format';
+import { useSaved } from '@/lib/saved';
 
 const REPORTS = [
   { key: 'overall', label: 'Overall task performance', icon: BarChart3 },
   { key: 'employee', label: 'Employee performance', icon: Users },
-  { key: 'department', label: 'Department performance', icon: Building2 },
   { key: 'overdue', label: 'Overdue task report', icon: AlarmClock },
   { key: 'completion', label: 'Completion report', icon: CheckCircle2 },
   { key: 'turnaround', label: 'Approval turnaround', icon: Timer },
@@ -107,24 +105,21 @@ export default function Reports() {
   const lk = useLookup();
   const { tickets, isLoading } = useTickets();
   const users = useUsers();
-  const departments = useDepartments();
 
-  const [tab, setTab] = useState<ReportKey>('overall');
-  const [from, setFrom] = useState(() => toYMD(addDays(new Date(), -44)));
-  const [to, setTo] = useState(todayYMD());
-  const [dept, setDept] = useState('');
-  const [emp, setEmp] = useState('');
-  const [prio, setPrio] = useState('');
-  const [status, setStatus] = useState('');
+  const keep = { memoryOnly: true };
+  const [tab, setTab] = useSaved<ReportKey>('reports.tab', 'overall', keep);
+  const [fromSet, setFrom] = useSaved('reports.from', '', keep);
+  const [toSet, setTo] = useSaved('reports.to', '', keep);
+  const from = fromSet || toYMD(addDays(new Date(), -44)); // empty = last 45 days, always up to today
+  const to = toSet || todayYMD();
+  const [emp, setEmp] = useSaved('reports.employee', '', keep);
+  const [prio, setPrio] = useSaved('reports.priority', '', keep);
+  const [status, setStatus] = useSaved('reports.status', '', keep);
   const [csv, setCsv] = useState<{ name: string; data: string; rows: number } | null>(null);
 
-  const scopeDepts = useMemo(() => {
-    const ids = scopeDeptIds(me, departments.map((d) => d.id));
-    return departments.filter((d) => ids.includes(d.id));
-  }, [me, departments]);
   const employees = useMemo(
-    () => visiblePeople(me, users).filter((u) => u.role === 'employee' && (!dept || u.departmentId === dept)),
-    [me, users, dept],
+    () => visiblePeople(me, users).filter((u) => u.role === 'employee'),
+    [me, users],
   );
   const filtered = useMemo(
     () =>
@@ -133,13 +128,12 @@ export default function Reports() {
         return (
           created >= from &&
           created <= to &&
-          (!dept || t.departmentId === dept) &&
           (!emp || t.assigneeId === emp) &&
           (!prio || t.priority === prio) &&
           (!status || (status === 'overdue' ? isOverdue(t) : t.status === status))
         );
       }),
-    [tickets, from, to, dept, emp, prio, status],
+    [tickets, from, to, emp, prio, status],
   );
 
   if (isLoading) return <Spinner />;
@@ -147,10 +141,6 @@ export default function Reports() {
   const c = statusCounts(filtered);
   const reviews = reviewEvents(filtered);
   const people = employeeStats(filtered, employees).filter((p) => !emp || p.id === emp);
-  const depts = departmentStats(
-    filtered,
-    scopeDepts.filter((d) => !dept || d.id === dept),
-  );
   const prios = priorityStats(filtered);
 
   const exportCsv = (name: string, rows: Row[]) => setCsv({ name: `vfi-${name}-${from}-to-${to}.csv`, data: toCsv(rows), rows: rows.length });
@@ -158,7 +148,6 @@ export default function Reports() {
     'Ticket ID': t.ticketNo,
     Title: t.title,
     Employee: lk.userName(t.assigneeId),
-    Department: lk.deptName(t.departmentId),
     Priority: PRIORITY_META[t.priority].label,
     Status: STATUS_LABELS[t.status],
     Created: fmtDateTime(t.createdAt),
@@ -241,7 +230,6 @@ export default function Reports() {
   } else if (tab === 'employee') {
     const rows: Row[] = people.map((p) => ({
       Employee: p.name,
-      Department: lk.deptName(p.departmentId),
       Assigned: p.total,
       Completed: p.completed,
       Pending: p.open,
@@ -259,34 +247,15 @@ export default function Reports() {
         <DataTable title="Employee performance" rows={rows} onExport={() => exportCsv('employee-performance', rows)} />
       </div>
     );
-  } else if (tab === 'department') {
-    const rows: Row[] = depts.map((d) => ({
-      Department: d.name,
-      Assigned: d.total,
-      Completed: d.completed,
-      Pending: d.open,
-      Overdue: d.overdue,
-      'Awaiting approval': d.awaiting,
-      'Completion %': d.completionRate,
-      'Avg completion': formatHours(d.avgHours),
-    }));
-    body = (
-      <div className="space-y-5">
-        <Card title="Tickets by department">
-          <SimpleBarChart data={depts.map((d) => ({ name: d.code, Tickets: d.total }))} dataKey="Tickets" nameKey="name" label="Tickets" />
-        </Card>
-        <DataTable title="Department performance" rows={rows} onExport={() => exportCsv('department-performance', rows)} />
-      </div>
-    );
   } else if (tab === 'overdue') {
     const list = filtered.filter((t) => isOverdue(t)).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
     const rows: Row[] = list.map((t) => ({ ...baseRow(t), 'Days overdue': Math.abs(daysUntilDue(t)), Progress: `${t.progress}%` }));
     body = (
       <div className="space-y-5">
-        <Card title="Overdue tickets by department">
+        <Card title="Overdue tickets by employee">
           <SimpleBarChart
             color="#C8423B"
-            data={depts.map((d) => ({ name: d.code, Overdue: d.overdue }))}
+            data={people.filter((p) => p.overdue).map((p) => ({ name: p.first, Overdue: p.overdue }))}
             dataKey="Overdue"
             nameKey="name"
             label="Overdue"
@@ -416,7 +385,7 @@ export default function Reports() {
     <div className="animate-fade">
       <PageHeader
         title="Reports & Analytics"
-        sub={me.role === 'manager' ? 'Your departments' : 'Organisation-wide'}
+        sub="All employees"
         actions={
           <Button
             icon={Download}
@@ -438,7 +407,7 @@ export default function Reports() {
       />
 
       <Card className="mb-5" pad={false}>
-        <div className="grid grid-cols-2 gap-2 p-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-2 p-3 md:grid-cols-3 xl:grid-cols-5">
           <label className={filterLabel}>
             From
             <Input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="mt-1" />
@@ -446,25 +415,6 @@ export default function Reports() {
           <label className={filterLabel}>
             To
             <Input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="mt-1" />
-          </label>
-          <label className={filterLabel}>
-            Department
-            <div className="mt-1">
-              <Select
-                value={dept}
-                onChange={(e) => {
-                  setDept(e.target.value);
-                  setEmp('');
-                }}
-              >
-                <option value="">All</option>
-                {scopeDepts.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
           </label>
           <label className={filterLabel}>
             Employee
@@ -507,14 +457,13 @@ export default function Reports() {
             </div>
           </label>
         </div>
-        {(dept || emp || prio || status) && (
+        {(emp || prio || status) && (
           <div className="border-t border-stone-line px-3 py-2">
             <Button
               size="sm"
               variant="ghost"
               icon={RotateCcw}
               onClick={() => {
-                setDept('');
                 setEmp('');
                 setPrio('');
                 setStatus('');

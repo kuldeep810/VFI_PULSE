@@ -8,7 +8,6 @@ import { Button, EmptyState, Spinner } from '@/components/ui';
 import { Toasts } from '@/components/ui/toast';
 import { AppShell } from '@/layout/AppShell';
 import { paths, useGo } from '@/lib/nav';
-import ChangePassword from '@/pages/ChangePassword';
 import Login from '@/pages/Login';
 
 const Overview = lazy(() => import('@/pages/overview/Overview'));
@@ -19,8 +18,8 @@ const CreateTask = lazy(() => import('@/pages/CreateTask'));
 const Approvals = lazy(() => import('@/pages/Approvals'));
 const Employees = lazy(() => import('@/pages/Employees'));
 const EmployeeProfile = lazy(() => import('@/pages/EmployeeProfile'));
-const Departments = lazy(() => import('@/pages/Departments'));
 const Reports = lazy(() => import('@/pages/reports/Reports'));
+const Messages = lazy(() => import('@/pages/Messages'));
 const Notifications = lazy(() => import('@/pages/Notifications'));
 const Settings = lazy(() => import('@/pages/settings/Settings'));
 
@@ -57,8 +56,8 @@ function AuthedApp() {
           <Route path="/approvals" element={<Allow perm="approve"><Approvals /></Allow>} />
           <Route path="/employees" element={<Allow when={(u) => u.role !== 'employee'}><Employees /></Allow>} />
           <Route path="/employees/:id" element={<Allow when={(u) => u.role !== 'employee'}><EmployeeProfile /></Allow>} />
-          <Route path="/departments" element={<Allow when={(u) => u.role !== 'employee'}><Departments /></Allow>} />
           <Route path="/reports" element={<Allow perm="view_reports"><Reports /></Allow>} />
+          <Route path="/messages/:userId?" element={<Messages />} />
           <Route path="/notifications" element={<Notifications />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
@@ -74,7 +73,6 @@ export default function App() {
   let content: ReactNode;
   if (loading) content = <Spinner label="Loading VFI Pulse…" />;
   else if (!user) content = <Login />;
-  else if (user.mustChangePassword) content = <ChangePassword />;
   else content = <AuthedApp />;
   return (
     <>

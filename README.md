@@ -2,10 +2,10 @@
 
 VFI Pulse is VFI Group's internal task and ticketing system:
 
-1. Managers assign tasks, and each task becomes a numbered ticket (`VFI-TKT-2026-0001`).
+1. An Admin assigns tasks to any employee, and each task becomes a numbered ticket (`VFI-TKT-2026-0001`).
 2. Employees start the work, update progress, upload deliverables and submit.
-3. Managers approve the work, or return it with a reason.
-4. Dashboards, reports and notifications update live for everyone.
+3. An Admin approves the work, or returns it with a reason.
+4. Dashboards, reports and notifications update live. The employee and the person who assigned the task also get emails.
 
 **Stack:**
 - React 18 + Vite + Tailwind (client)
@@ -31,7 +31,7 @@ You need Node.js 22 or newer.
 ```bash
 npm install
 cp .env.example .env        # then set MONGODB_URI, JWT_SECRET and SEED_ADMIN_EMAIL
-npm run seed                # creates departments + the first Super Admin (prints a temporary password)
+npm run seed                # creates the settings + the first Admin (prints a password)
 npm run dev                 # API on :4000, web app on http://localhost:5173
 ```
 
@@ -46,17 +46,18 @@ In development (`STORAGE_DRIVER=local`), attachments are saved to `server/upload
 | `npm run dev`       | API (auto-restart) + web app with hot reload                    |
 | `npm run build`     | Production build of client (`client/dist`) and server (`server/dist`) |
 | `npm start`         | Run the built server; it also serves the built web app          |
-| `npm run seed`      | Default settings, departments and the first Super Admin (safe to re-run) |
+| `npm run seed`      | Default settings and the first Admin (safe to re-run)           |
 | `npm test`          | API integration tests (in-memory MongoDB)                       |
 | `npm run typecheck` | TypeScript checks for all packages                              |
 
 ## Roles
 
-| Role            | Can do                                                                                   |
-| --------------- | ---------------------------------------------------------------------------------------- |
-| **Super Admin** | Everything: all departments, approvals, reports, users, departments and system settings  |
-| **Manager**     | Assign tasks to employees in the departments they manage, review submissions, view team reports |
-| **Employee**    | Work on their own tickets: start, update progress, comment, upload and submit             |
+| Role         | Can do                                                                                          |
+| ------------ | ----------------------------------------------------------------------------------------------- |
+| **Admin**    | Add employees, assign tasks to anyone, see every ticket, approve or reject work, reports, settings |
+| **Employee** | Work on their own tickets: start, update progress, comment, upload and submit                     |
+
+In the database and code, the Admin role is stored as `super_admin`.
 
 The server enforces every permission. The client uses the same rules from `shared/` to decide what to show.
 
@@ -74,8 +75,12 @@ New ──start──▶ In Progress ──submit──▶ Awaiting Approval ─
 
 - **Ticket numbers** come from an atomic counter, so they stay unique when several tasks are created at once. The format is set in Settings → Ticket number configuration.
 - **Sign-in sessions:**
+  - People sign in with their password, or with a 6-digit code sent by email (`server/src/services/login-code.service.ts`). Codes need email to be set up.
+  - New employees get their password by email. They can change it in Settings, but do not have to.
   - Sessions are httpOnly cookies, valid for 12 hours.
   - Changing or resetting a password signs out other sessions.
   - Deactivating a user ends their sessions immediately.
 - **Dashboards and reports** are calculated from each user's permission-scoped ticket list, using the same formulas as the original prototype (`shared/src/stats.ts`). The list endpoint returns light rows (no comments, activity or file data). This keeps it fast for many thousands of tickets. Revisit it if the volume grows very large.
-- **Email notifications** are not connected yet. Notifications are in-app and live. The notification service (`server/src/services/notify.service.ts`) is the place to add Amazon SES.
+- **Direct messages** (`server/src/routes/messages.routes.ts`, `client/src/pages/Messages.tsx`) are one-to-one, text only, between any two active users. The API only ever returns the signed-in user's own conversations, whatever their role.
+- **Email notifications** (`server/src/services/mail.service.ts`) go out over SMTP and follow the same per-person preferences as in-app notifications. They are off until `SMTP_HOST` is set. A failed email is retried three times and logged; it never blocks the action that caused it.
+- **Remembered forms and filters** (`client/src/lib/saved.ts`): text typed in forms is kept in the browser, per user, until it is submitted or the user logs out. Filters and chosen files are kept until the page is refreshed.

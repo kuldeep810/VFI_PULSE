@@ -8,7 +8,7 @@ export async function getSettings(): Promise<Settings> {
     { $setOnInsert: { _id: SETTINGS_ID, ...DEFAULT_SETTINGS } },
     { upsert: true, returnDocument: 'after', lean: true },
   );
-  const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = toDTO<any>(doc);
+  const { id: _id, createdAt: _c, updatedAt: _u, categories: _old, ...rest } = toDTO<any>(doc);
   return rest as Settings;
 }
 
@@ -19,14 +19,6 @@ export async function updateSettings(input: unknown): Promise<Settings> {
     const prefixLatest = await Ticket.find({}, { ticketNo: 1 }).lean();
     const max = Math.max(0, ...prefixLatest.map((t) => seqFromTicketNo(t.ticketNo)));
     if (patch.nextSeq <= max) throw badRequest(`Next number must be greater than ${max} to avoid duplicates`);
-  }
-  if (patch.categories) {
-    const seen = new Set<string>();
-    for (const c of patch.categories) {
-      const k = c.toLowerCase();
-      if (seen.has(k)) throw badRequest(`Category "${c}" is listed twice`);
-      seen.add(k);
-    }
   }
   await getSettings();
   await SettingsModel.updateOne({ _id: SETTINGS_ID }, { $set: patch });

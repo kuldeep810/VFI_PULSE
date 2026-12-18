@@ -2,31 +2,29 @@ import { useMemo, useState } from 'react';
 import { Pencil, UserCheck, UserPlus, Users, UserX } from 'lucide-react';
 import { ROLE_LABELS, statusCounts, visiblePeople, type User } from '@vfi/shared';
 import { api } from '@/api/client';
-import { useDepartments, useLookup, useTickets, useUsers } from '@/api/hooks';
+import { useTickets, useUsers } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
 import { Avatar, Button, Card, ConfirmDialog, EmptyState, PageHeader, SearchInput, Select, Td, Th } from '@/components/ui';
 import { useRun } from '@/components/ui/toast';
 import { cx } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useSaved } from '@/lib/saved';
 import { AccountStatusPill, UserFormModal } from './people/forms';
 
-const ROLE_ORDER = ['super_admin', 'manager', 'employee'];
+const ROLE_ORDER = ['super_admin', 'employee'];
 
 export default function Employees() {
   const me = useMe();
   const users = useUsers();
-  const departments = useDepartments();
   const { tickets } = useTickets();
-  const lk = useLookup();
   const go = useGo();
   const run = useRun();
-  const [q, setQ] = useState('');
-  const [dept, setDept] = useState('');
-  const [status, setStatus] = useState('active');
-  const [role, setRole] = useState('');
-  const [editing, setEditing] = useState<User | 'new' | null>(null);
+  const [q, setQ] = useSaved('employees.q', '', { memoryOnly: true });
+  const [status, setStatus] = useSaved('employees.status', 'active', { memoryOnly: true });
+  const [role, setRole] = useSaved('employees.role', '', { memoryOnly: true });
+  const [editing, setEditing] = useState<User | null>(null);
+  const [adding, setAdding] = useState(false);
   const [toggling, setToggling] = useState<User | null>(null);
-  const isAdmin = me.role === 'super_admin';
 
   const rows = useMemo(() => {
     const s = q.toLowerCase();
@@ -34,48 +32,34 @@ export default function Employees() {
       .filter(
         (u) =>
           (!s || `${u.name} ${u.empCode} ${u.email ?? ''} ${u.designation}`.toLowerCase().includes(s)) &&
-          (!dept || u.departmentId === dept) &&
           (!status || u.status === status) &&
           (!role || u.role === role),
       )
       .sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || a.name.localeCompare(b.name));
-  }, [me, users, q, dept, status, role]);
+  }, [me, users, q, status, role]);
 
   const counts = (u: User) => statusCounts(tickets.filter((t) => t.assigneeId === u.id));
 
   return (
     <div className="animate-fade">
       <PageHeader
-        title={isAdmin ? 'Employees' : 'My Team'}
-        sub={`${rows.length} people`}
+        title="Employees"
+        sub={`${rows.length} ${rows.length === 1 ? 'person' : 'people'}`}
         actions={
-          isAdmin && (
-            <Button variant="primary" icon={UserPlus} onClick={() => setEditing('new')}>
-              Add employee
-            </Button>
-          )
+          <Button variant="primary" icon={UserPlus} onClick={() => setAdding(true)}>
+            Add employee
+          </Button>
         }
       />
       <Card pad={false}>
         <div className="flex flex-wrap gap-2 border-b border-stone-line p-3">
           <SearchInput value={q} onChange={setQ} placeholder="Search name, ID, email…" className="w-full sm:w-64" />
-          <div className="grid flex-1 grid-cols-3 gap-2 sm:flex sm:flex-none">
-            <Select value={dept} onChange={(e) => setDept(e.target.value)} aria-label="Department">
-              <option value="">All departments</option>
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
+          <div className="grid flex-1 grid-cols-2 gap-2 sm:flex sm:flex-none">
+            <Select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
+              <option value="">All roles</option>
+              <option value="super_admin">Admin</option>
+              <option value="employee">Employee</option>
             </Select>
-            {isAdmin && (
-              <Select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
-                <option value="">All roles</option>
-                <option value="super_admin">Super Admin</option>
-                <option value="manager">Manager</option>
-                <option value="employee">Employee</option>
-              </Select>
-            )}
             <Select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
               <option value="">All statuses</option>
               <option value="active">Active</option>
@@ -87,15 +71,13 @@ export default function Employees() {
           <EmptyState icon={Users} title="No people match" />
         ) : (
           <div className="scroll-thin overflow-x-auto">
-            <table className="w-full min-w-[980px]">
+            <table className="w-full min-w-[820px]">
               <thead>
                 <tr>
                   <Th>Employee</Th>
                   <Th>Employee ID</Th>
                   <Th>Email</Th>
-                  <Th>Department</Th>
                   <Th>Designation</Th>
-                  <Th>Reporting manager</Th>
                   <Th>Open / done</Th>
                   <Th>Status</Th>
                   <Th className="text-right">Action</Th>
@@ -117,9 +99,7 @@ export default function Employees() {
                       </Td>
                       <Td className="font-mono text-[12px] text-ink-500">{u.empCode}</Td>
                       <Td className="text-ink-700">{u.email || '—'}</Td>
-                      <Td className="whitespace-nowrap">{lk.deptName(u.departmentId)}</Td>
-                      <Td className="whitespace-nowrap text-ink-700">{u.designation}</Td>
-                      <Td className="whitespace-nowrap text-ink-700">{lk.userName(u.managerId)}</Td>
+                      <Td className="whitespace-nowrap text-ink-700">{u.designation || '—'}</Td>
                       <Td className="whitespace-nowrap tabular">
                         {u.role === 'employee' ? (
                           <>
@@ -134,28 +114,16 @@ export default function Employees() {
                         <AccountStatusPill status={u.status} />
                       </Td>
                       <Td className="whitespace-nowrap text-right">
-                        {isAdmin ? (
-                          <span className="inline-flex gap-1" onClick={(e) => e.stopPropagation()}>
-                            <Button size="sm" variant="ghost" icon={Pencil} onClick={() => setEditing(u)} aria-label={`Edit ${u.name}`}>
-                              Edit
-                            </Button>
-                            {u.id !== me.id && (
-                              <Button size="sm" variant="ghost" icon={u.status === 'active' ? UserX : UserCheck} onClick={() => setToggling(u)}>
-                                {u.status === 'active' ? 'Deactivate' : 'Activate'}
-                              </Button>
-                            )}
-                          </span>
-                        ) : (
-                          <Button
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              go(paths.employee(u.id));
-                            }}
-                          >
-                            Profile
+                        <span className="inline-flex gap-1" onClick={(e) => e.stopPropagation()}>
+                          <Button size="sm" variant="ghost" icon={Pencil} onClick={() => setEditing(u)} aria-label={`Edit ${u.name}`}>
+                            Edit
                           </Button>
-                        )}
+                          {u.id !== me.id && (
+                            <Button size="sm" variant="ghost" icon={u.status === 'active' ? UserX : UserCheck} onClick={() => setToggling(u)}>
+                              {u.status === 'active' ? 'Deactivate' : 'Activate'}
+                            </Button>
+                          )}
+                        </span>
                       </Td>
                     </tr>
                   );
@@ -165,7 +133,8 @@ export default function Employees() {
           </div>
         )}
       </Card>
-      {editing && <UserFormModal user={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+      {adding && <UserFormModal onClose={() => setAdding(false)} />}
+      {editing && <UserFormModal user={editing} onClose={() => setEditing(null)} />}
       {toggling && (
         <ConfirmDialog
           open

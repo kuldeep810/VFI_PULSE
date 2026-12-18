@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { ArrowLeft, Building2, IdCard, KeyRound, Mail, Pencil, Phone, PlusSquare, Users } from 'lucide-react';
+import { ArrowLeft, IdCard, KeyRound, Mail, MessageSquare, Pencil, Phone, PlusSquare } from 'lucide-react';
 import { assignableUsers, avgCompletionHours, completedOnTime, formatHours, pct, ROLE_LABELS, statusCounts, visiblePeople } from '@vfi/shared';
 import { api } from '@/api/client';
 import { useActivity, useLookup, useTickets, useUsers } from '@/api/hooks';
@@ -9,7 +9,7 @@ import { Avatar, Button, Card, ConfirmDialog, EmptyState, PriorityBadge, Progres
 import { useRun } from '@/components/ui/toast';
 import { fmtDate, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
-import { AccountStatusPill, TempPasswordModal, UserFormModal } from './people/forms';
+import { AccountStatusPill, TempPasswordModal, UserFormModal, type SignInInfo } from './people/forms';
 
 export default function EmployeeProfile() {
   const { id = '' } = useParams();
@@ -21,7 +21,7 @@ export default function EmployeeProfile() {
   const run = useRun();
   const [editing, setEditing] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [temp, setTemp] = useState<{ name: string; email: string; password: string } | null>(null);
+  const [temp, setTemp] = useState<SignInInfo | null>(null);
   const { items: activity } = useActivity({ assigneeId: id, limit: 8 });
 
   const person = users.find((u) => u.id === id);
@@ -39,15 +39,15 @@ export default function EmployeeProfile() {
   const isAdmin = me.role === 'super_admin';
 
   const resetPassword = async () => {
-    const r = await run(() => api.post<{ tempPassword: string }>(`/users/${person.id}/reset-password`), { title: 'Password reset', body: person.name }, [['users']]);
-    if (r) setTemp({ name: person.name, email: person.email, password: r.tempPassword });
+    const r = await run(() => api.post<{ tempPassword: string; emailed: boolean }>(`/users/${person.id}/reset-password`), { title: 'Password reset', body: person.name }, [['users']]);
+    if (r) setTemp({ name: person.name, email: person.email, password: r.tempPassword, emailed: r.emailed });
   };
 
   return (
     <div className="animate-fade">
       <button onClick={() => go(paths.employees)} className="mb-3 inline-flex items-center gap-1.5 text-[12.5px] text-ink-500 hover:text-ink">
         <ArrowLeft className="h-3.5 w-3.5" />
-        Back to {me.role === 'manager' ? 'team' : 'employees'}
+        Back to employees
       </button>
       <Card className="mb-5">
         <div className="flex flex-wrap items-center gap-4">
@@ -58,16 +58,12 @@ export default function EmployeeProfile() {
               <AccountStatusPill status={person.status} />
             </div>
             <p className="text-[13.5px] text-ink-500">
-              {person.designation} · {ROLE_LABELS[person.role]}
+              {[person.designation, ROLE_LABELS[person.role]].filter(Boolean).join(' · ')}
             </p>
             <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12.5px] text-ink-700">
               <span className="inline-flex items-center gap-1.5">
                 <IdCard className="h-3.5 w-3.5 text-ink-400" />
                 <span className="font-mono">{person.empCode}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Building2 className="h-3.5 w-3.5 text-ink-400" />
-                {lk.deptName(person.departmentId)}
               </span>
               {person.email && (
                 <a href={`mailto:${person.email}`} className="inline-flex items-center gap-1.5 hover:text-ink">
@@ -81,16 +77,17 @@ export default function EmployeeProfile() {
                   {person.phone}
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5 text-ink-400" />
-                Reports to {lk.userName(person.managerId)}
-              </span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
             {canAssign && person.status === 'active' && (
               <Button variant="primary" icon={PlusSquare} onClick={() => go(`${paths.create}?assignee=${person.id}`)}>
                 Assign task
+              </Button>
+            )}
+            {person.id !== me.id && person.status === 'active' && (
+              <Button icon={MessageSquare} onClick={() => go(paths.messagesWith(person.id))}>
+                Message
               </Button>
             )}
             {isAdmin && person.id !== me.id && (
@@ -176,12 +173,7 @@ export default function EmployeeProfile() {
           </div>
         </>
       ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatCard
-            label="Authorised departments"
-            value={person.role === 'super_admin' ? 'All' : person.managedDeptIds.length}
-            hint={person.managedDeptIds.map((d) => lk.deptName(d)).join(', ') || 'Organisation-wide'}
-          />
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
           <StatCard label="Tickets assigned by them" value={tickets.filter((t) => t.assignedById === person.id).length} />
           <StatCard label="Submissions reviewed" value={reviewed} />
           <StatCard label="Joined" value={<span className="text-[18px]">{fmtDate(person.joinedAt)}</span>} />
@@ -195,7 +187,7 @@ export default function EmployeeProfile() {
         title={`Reset password for ${person.name}?`}
         confirmLabel="Reset password"
         danger
-        body="A new temporary password will be generated and they will be signed out of all devices. They must choose a new password at their next sign-in."
+        body="A new password will be created and they will be signed out of all devices."
       />
       <TempPasswordModal info={temp} onClose={() => setTemp(null)} />
     </div>

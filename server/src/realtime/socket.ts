@@ -1,4 +1,4 @@
-// Live updates: each signed-in browser joins rooms for its user, its role and the departments it manages.
+// Live updates: each signed-in browser joins rooms for its user and role.
 import type { Server as HttpServer } from 'node:http';
 import { parse as parseCookie } from 'cookie';
 import { Server } from 'socket.io';
@@ -11,7 +11,6 @@ let io: Server | null = null;
 
 export const rooms = {
   user: (id: string) => `user:${id}`,
-  dept: (id: string) => `dept:${id}`,
   admins: 'role:super_admin',
   everyone: 'all',
 };
@@ -39,7 +38,6 @@ export function initRealtime(server: HttpServer) {
     const u = socket.data.user;
     socket.join([rooms.user(u._id), rooms.everyone]);
     if (u.role === 'super_admin') socket.join(rooms.admins);
-    if (u.role === 'manager') socket.join(u.managedDeptIds.map(rooms.dept));
   });
 
   logger.info('Realtime (Socket.IO) ready');
@@ -47,10 +45,10 @@ export function initRealtime(server: HttpServer) {
 }
 
 /** Tell everyone who can see this ticket that it changed. */
-export function emitTicketChanged(t: { _id?: string; id?: string; assigneeId: string; assignedById: string; departmentId: string }) {
+export function emitTicketChanged(t: { _id?: string; id?: string; assigneeId: string; assignedById: string }) {
   if (!io) return;
   const id = t._id ?? t.id;
-  io.to([rooms.user(t.assigneeId), rooms.user(t.assignedById), rooms.dept(t.departmentId), rooms.admins]).emit('ticket:changed', { id });
+  io.to([rooms.user(t.assigneeId), rooms.user(t.assignedById), rooms.admins]).emit('ticket:changed', { id });
 }
 
 export function emitNotification(userIds: string[]) {
@@ -58,7 +56,22 @@ export function emitNotification(userIds: string[]) {
   io.to(userIds.map(rooms.user)).emit('notification:new');
 }
 
-/** Users, departments or settings changed — everyone refreshes reference data. */
+/** A direct message was sent. Goes only to the two people in the conversation. */
+export function emitMessage(m: { fromId: string; toId: string; text: string }) {
+  if (!io) return;
+  const preview = m.text.slice(0, 140);
+  io.to(rooms.user(m.toId)).emit('message:new', { peerId: m.fromId, incoming: true, preview });
+  io.to(rooms.user(m.fromId)).emit('message:new', { peerId: m.toId, incoming: false, preview }); // sender's other tabs
+}
+
+/** `readerId` read the messages from `peerId`: clears badges for one, shows "Seen" to the other. */
+export function emitMessagesRead(readerId: string, peerId: string) {
+  if (!io) return;
+  io.to(rooms.user(readerId)).emit('message:read', { peerId });
+  io.to(rooms.user(peerId)).emit('message:read', { peerId: readerId });
+}
+
+/** Users or settings changed — everyone refreshes reference data. */
 export function emitDirectoryChanged() {
   io?.to(rooms.everyone).emit('directory:changed');
 }

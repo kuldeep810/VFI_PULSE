@@ -2,12 +2,14 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { useQueryClient } from '@tanstack/react-query';
 import type { User } from '@vfi/shared';
 import { api, setAuthErrorHandler } from '@/api/client';
+import { clearSaved } from '@/lib/saved';
 
 interface AuthState {
   user: User | null;
   /** True until the first /auth/me check finishes. */
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
+  loginWithCode: (email: string, code: string) => Promise<User>;
   logout: () => Promise<void>;
   setUser: (u: User | null) => void;
   refresh: () => Promise<void>;
@@ -40,16 +42,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (err.status === 401) {
         setUser(null);
         qc.clear();
-      } else if (err.code === 'PASSWORD_CHANGE_REQUIRED') {
-        setUser((u) => (u ? { ...u, mustChangePassword: true } : u));
       }
     });
     return () => setAuthErrorHandler(null);
   }, [qc]);
 
-  const login = useCallback(
-    async (email: string, password: string) => {
-      const r = await api.post<{ user: User }>('/auth/login', { email, password });
+  const signIn = useCallback(
+    async (url: string, body: unknown) => {
+      const r = await api.post<{ user: User }>(url, body);
       qc.clear();
       setUser(r.user);
       return r.user;
@@ -57,13 +57,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [qc],
   );
 
+  const login = useCallback((email: string, password: string) => signIn('/auth/login', { email, password }), [signIn]);
+  const loginWithCode = useCallback((email: string, code: string) => signIn('/auth/login/code/verify', { email, code }), [signIn]);
+
   const logout = useCallback(async () => {
     await api.post('/auth/logout').catch(() => undefined);
+    clearSaved();
     setUser(null);
     qc.clear();
   }, [qc]);
 
-  const value = useMemo(() => ({ user, loading, login, logout, setUser, refresh }), [user, loading, login, logout, refresh]);
+  const value = useMemo(() => ({ user, loading, login, loginWithCode, logout, setUser, refresh }), [user, loading, login, loginWithCode, logout, refresh]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

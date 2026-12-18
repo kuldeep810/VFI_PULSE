@@ -1,5 +1,5 @@
 // Notifications — all / unread, filter by type, mark read (prototype `cte`).
-import { useState, type ComponentType } from 'react';
+import type { ComponentType } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -22,6 +22,7 @@ import { Button, Card, EmptyState, PageHeader, Select, Tabs } from '@/components
 import { useRun } from '@/components/ui/toast';
 import { cx, fmtDateTime, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useSaved } from '@/lib/saved';
 
 const TYPE_UI: Record<NotificationType, [ComponentType<LucideProps>, string]> = {
   assigned: [UserPlus, 'bg-sky-50 text-sky-700'],
@@ -41,8 +42,8 @@ export default function Notifications() {
   const all = useNotifications();
   const run = useRun();
   const go = useGo();
-  const [tab, setTab] = useState<'all' | 'unread'>('all');
-  const [type, setType] = useState('');
+  const [tab, setTab] = useSaved<'all' | 'unread'>('notifications.tab', 'all', { memoryOnly: true });
+  const [type, setType] = useSaved('notifications.type', '', { memoryOnly: true });
   const unread = all.filter((n) => !n.read).length;
   const rows = all.filter((n) => (tab === 'all' || !n.read) && (!type || n.type === type));
   const markRead = (id: string) => run(() => api.post(`/notifications/${id}/read`), undefined, INVALIDATE);

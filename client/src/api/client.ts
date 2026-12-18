@@ -12,7 +12,7 @@ export class ApiError extends Error {
 
 type Handler = (err: ApiError) => void;
 let onAuthError: Handler | null = null;
-/** Called on 401 / password-change-required so the app can redirect. */
+/** Called on 401 so the app can return to the sign-in page. */
 export const setAuthErrorHandler = (h: Handler | null) => {
   onAuthError = h;
 };
@@ -33,7 +33,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   const data = res.headers.get('content-type')?.includes('application/json') ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
     const err = new ApiError(res.status, data.error || `Request failed (${res.status})`, data.details, data.code);
-    if ((res.status === 401 || data.code === 'PASSWORD_CHANGE_REQUIRED') && !url.startsWith('/auth/login')) onAuthError?.(err);
+    if (res.status === 401 && !url.startsWith('/auth/login')) onAuthError?.(err);
     throw err;
   }
   return data as T;

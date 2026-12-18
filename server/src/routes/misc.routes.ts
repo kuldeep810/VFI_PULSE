@@ -1,55 +1,23 @@
 import { Router } from 'express';
-import { departmentSchema, draftSchema } from '@vfi/shared';
-import { Department, Draft, Notification, User } from '../db/models';
-import { badRequest, conflict, notFound, parse, toDTO } from '../lib/http';
+import { draftSchema } from '@vfi/shared';
+import { Draft, Notification } from '../db/models';
+import { parse, toDTO } from '../lib/http';
 import { me, requirePermission } from '../middleware/auth';
 import { emitDirectoryChanged } from '../realtime/socket';
+import { mailEnabled } from '../services/mail.service';
 import { getSettings, updateSettings } from '../services/settings.service';
-
-// ---------------- Departments
-export const departmentsRouter = Router();
-
-departmentsRouter.get('/', async (_req, res) => {
-  res.json({ departments: toDTO(await Department.find().sort({ name: 1 }).lean()) });
-});
-
-async function checkDept(body: { name: string; headId?: string | null }, exceptId?: string) {
-  const clash = await Department.findOne({ name: body.name, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })
-    .collation({ locale: 'en', strength: 2 })
-    .lean();
-  if (clash) throw conflict('A department with this name already exists');
-  if (body.headId && !(await User.exists({ _id: body.headId }))) throw badRequest('Select a valid department head');
-}
-
-departmentsRouter.post('/', requirePermission('manage_departments', 'Only Super Admin can manage departments'), async (req, res) => {
-  const body = parse(departmentSchema, req.body);
-  await checkDept(body);
-  const d = await Department.create({ ...body, headId: body.headId || null });
-  emitDirectoryChanged();
-  res.status(201).json({ department: toDTO(d.toObject()) });
-});
-
-departmentsRouter.patch('/:id', requirePermission('manage_departments', 'Only Super Admin can manage departments'), async (req, res) => {
-  const id = String(req.params.id);
-  const body = parse(departmentSchema, req.body);
-  await checkDept(body, id);
-  const d = await Department.findByIdAndUpdate(id, { $set: { ...body, headId: body.headId || null } }, { returnDocument: 'after', lean: true });
-  if (!d) throw notFound('Department not found');
-  emitDirectoryChanged();
-  res.json({ department: toDTO(d) });
-});
 
 // ---------------- Settings
 export const settingsRouter = Router();
 
 settingsRouter.get('/', async (_req, res) => {
-  res.json({ settings: await getSettings() });
+  res.json({ settings: { ...(await getSettings()), emailEnabled: mailEnabled() } });
 });
 
-settingsRouter.patch('/', requirePermission('configure_settings', 'Only Super Admin can change system settings'), async (req, res) => {
+settingsRouter.patch('/', requirePermission('configure_settings', 'Only an Admin can change system settings'), async (req, res) => {
   const settings = await updateSettings(req.body);
   emitDirectoryChanged();
-  res.json({ settings });
+  res.json({ settings: { ...settings, emailEnabled: mailEnabled() } });
 });
 
 // ---------------- Notifications

@@ -4,6 +4,7 @@ import { CheckCircle2, Clock, ShieldCheck, XCircle } from 'lucide-react';
 import { canApproveTicket, formatHours, hoursBetween, isOverdue } from '@vfi/shared';
 import { useLookup, useTickets } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
+import { useSaved } from '@/lib/saved';
 import { ReviewModal } from '@/components/TicketActions';
 import { Avatar, Button, Card, EmptyState, PageHeader, SearchInput, Select, Tabs, Td, Th } from '@/components/ui';
 import { cx, fmtDate, fmtDateTime } from '@/lib/format';
@@ -14,10 +15,10 @@ export default function Approvals() {
   const lk = useLookup();
   const go = useGo();
   const { tickets } = useTickets();
-  const [tab, setTab] = useState<'pending' | 'history'>('pending');
+  const [tab, setTab] = useSaved<'pending' | 'history'>('approvals.tab', 'pending', { memoryOnly: true });
   const [reviewId, setReviewId] = useState<string | null>(null);
-  const [q, setQ] = useState('');
-  const [decision, setDecision] = useState('');
+  const [q, setQ] = useSaved('approvals.q', '', { memoryOnly: true });
+  const [decision, setDecision] = useSaved('approvals.decision', '', { memoryOnly: true });
 
   const scoped = useMemo(() => tickets.filter((t) => canApproveTicket(me, t)), [me, tickets]);
   const pending = useMemo(
@@ -45,7 +46,7 @@ export default function Approvals() {
     <div className="animate-fade">
       <PageHeader
         title="Approvals"
-        sub={me.role === 'super_admin' ? 'All submissions across the organisation' : 'Submissions from your departments'}
+        sub="Work submitted by employees, waiting for a decision"
         actions={<SearchInput value={q} onChange={setQ} placeholder="Search ticket, task or employee…" className="w-full sm:w-72" />}
       />
       <Card pad={false}>
@@ -80,7 +81,6 @@ export default function Approvals() {
                     <Th>Ticket ID</Th>
                     <Th>Task</Th>
                     <Th>Employee</Th>
-                    <Th>Department</Th>
                     <Th>Submission date</Th>
                     <Th>Due date</Th>
                     <Th>Submission note</Th>
@@ -103,7 +103,6 @@ export default function Approvals() {
                             {lk.userName(t.assigneeId)}
                           </span>
                         </Td>
-                        <Td className="whitespace-nowrap">{lk.deptName(t.departmentId)}</Td>
                         <Td className="whitespace-nowrap tabular">
                           {fmtDateTime(last?.submittedAt)}
                           <span className="mt-0.5 flex items-center gap-1 text-[11.5px] text-ink-500">

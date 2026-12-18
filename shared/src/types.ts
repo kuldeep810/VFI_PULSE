@@ -1,7 +1,8 @@
 // Data shapes exchanged between the API and the web client.
 // IDs are strings everywhere (MongoDB ids serialised as hex strings).
 
-export type Role = 'super_admin' | 'manager' | 'employee';
+/** Two roles. 'super_admin' is the stored key for the role shown as "Admin". */
+export type Role = 'super_admin' | 'employee';
 export type UserStatus = 'active' | 'inactive';
 export type TicketStatus = 'new' | 'in_progress' | 'awaiting_approval' | 'revision_required' | 'completed';
 /** Status used for display / filters: includes the computed "overdue" state. */
@@ -38,26 +39,13 @@ export interface User {
   name: string;
   email: string;
   role: Role;
-  departmentId: string;
   designation: string;
-  managerId?: string | null;
-  managedDeptIds: string[];
   status: UserStatus;
   avatarColor: string;
   phone?: string;
   joinedAt?: string;
-  mustChangePassword?: boolean;
   notificationPrefs?: Partial<Record<NotificationType, boolean>>;
   lastLoginAt?: string | null;
-  createdAt?: string;
-}
-
-export interface Department {
-  id: string;
-  name: string;
-  code: string;
-  headId?: string | null;
-  description?: string;
   createdAt?: string;
 }
 
@@ -114,8 +102,6 @@ export interface Ticket {
   title: string;
   description: string;
   instructions: string;
-  category: string;
-  departmentId: string;
   assigneeId: string;
   assignedById: string;
   priority: Priority;
@@ -168,6 +154,23 @@ export interface AppNotification {
   createdAt: string;
 }
 
+/** A direct message between two users. Only those two can read it. */
+export interface DirectMessage {
+  id: string;
+  fromId: string;
+  toId: string;
+  text: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+/** One row in the Messages list: the other person, the latest message and my unread count. */
+export interface Conversation {
+  userId: string;
+  last: DirectMessage;
+  unread: number;
+}
+
 export interface PrioritySetting {
   key: Priority;
   label: string;
@@ -183,18 +186,17 @@ export interface Settings {
   ticketPrefix: string;
   ticketPadding: number;
   nextSeq: number;
-  categories: string[];
   priorities: PrioritySetting[];
   dueSoonHours: number;
+  /** Read-only: is outgoing email configured on the server? */
+  emailEnabled?: boolean;
 }
 
 export interface TaskForm {
   title: string;
   description: string;
   instructions: string;
-  departmentId: string;
   assigneeIds: string[];
-  category: string;
   priority: Priority;
   startDate: string;
   dueDate: string;

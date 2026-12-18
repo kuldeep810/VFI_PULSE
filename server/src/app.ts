@@ -10,9 +10,10 @@ import { pinoHttp } from 'pino-http';
 import { env } from './config/env';
 import { errorHandler, notFound } from './lib/http';
 import { logger } from './lib/logger';
-import { authenticate, requirePasswordChanged } from './middleware/auth';
+import { authenticate } from './middleware/auth';
 import { authRouter } from './routes/auth.routes';
-import { departmentsRouter, draftsRouter, notificationsRouter, settingsRouter } from './routes/misc.routes';
+import { messagesRouter } from './routes/messages.routes';
+import { draftsRouter, notificationsRouter, settingsRouter } from './routes/misc.routes';
 import { activityRouter, ticketsRouter } from './routes/tickets.routes';
 import { usersRouter } from './routes/users.routes';
 import { storage } from './services/storage.service';
@@ -30,8 +31,11 @@ export function createApp() {
           'img-src': ["'self'", 'data:', 'blob:'],
           'connect-src': ["'self'"],
           'style-src': ["'self'", "'unsafe-inline'"],
+          // Only force HTTPS once the site is actually served over HTTPS (COOKIE_SECURE).
+          'upgrade-insecure-requests': env.cookieSecure ? [] : null,
         },
       },
+      hsts: env.cookieSecure ? undefined : false,
       crossOriginEmbedderPolicy: false,
     }),
   );
@@ -65,13 +69,13 @@ export function createApp() {
   api.use('/auth', authRouter);
 
   const secured = Router();
-  secured.use(authenticate, requirePasswordChanged);
+  secured.use(authenticate);
   secured.use('/tickets', ticketsRouter);
   secured.use('/activity', activityRouter);
   secured.use('/users', usersRouter);
-  secured.use('/departments', departmentsRouter);
   secured.use('/settings', settingsRouter);
   secured.use('/notifications', notificationsRouter);
+  secured.use('/messages', messagesRouter);
   secured.use('/drafts', draftsRouter);
   api.use(secured);
 

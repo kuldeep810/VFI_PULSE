@@ -30,12 +30,20 @@ const schema = z
     LOCAL_UPLOAD_DIR: z.string().default('uploads'),
     AWS_REGION: z.string().default('ap-south-1'),
     S3_BUCKET: z.string().optional(),
+    SMTP_HOST: z.string().optional(),
+    SMTP_PORT: z.coerce.number().int().default(587),
+    SMTP_USER: z.string().optional(),
+    SMTP_PASS: z.string().optional(),
+    MAIL_FROM: z.string().optional(),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
     DISABLE_JOBS: bool,
   })
   .superRefine((e, ctx) => {
     if (e.STORAGE_DRIVER === 's3' && !e.S3_BUCKET) {
       ctx.addIssue({ code: 'custom', path: ['S3_BUCKET'], message: 'S3_BUCKET is required when STORAGE_DRIVER=s3' });
+    }
+    if (e.SMTP_HOST && !e.MAIL_FROM && !e.SMTP_USER) {
+      ctx.addIssue({ code: 'custom', path: ['MAIL_FROM'], message: 'MAIL_FROM (or SMTP_USER) is required when SMTP_HOST is set' });
     }
     if (e.NODE_ENV === 'production' && e.JWT_SECRET.length < 32) {
       ctx.addIssue({ code: 'custom', path: ['JWT_SECRET'], message: 'Use a JWT_SECRET of at least 32 characters in production' });

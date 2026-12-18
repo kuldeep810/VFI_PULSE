@@ -40,7 +40,7 @@ export function useToast() {
 export function Toasts() {
   const c = useContext(Ctx)!;
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2" aria-live="polite">
+    <div className="pointer-events-none fixed left-1/2 top-[68px] z-[60] -translate-x-1/2 flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2" aria-live="polite">
       {c.toasts.map((t) => (
         <div key={t.id} className="pointer-events-auto flex items-start gap-3 rounded-lg border border-stone-line bg-white px-4 py-3 shadow-pop animate-rise">
           <span className={cx('mt-1 h-2 w-2 shrink-0 rounded-full', t.kind === 'success' ? 'bg-emerald-600' : t.kind === 'error' ? 'bg-red-600' : 'bg-accent')} />

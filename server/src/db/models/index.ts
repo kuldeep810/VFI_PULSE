@@ -14,13 +14,9 @@ const userSchema = new Schema(
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true, select: false },
-    mustChangePassword: { type: Boolean, default: true },
     tokenVersion: { type: Number, default: 0, select: false },
-    role: { type: String, enum: ['super_admin', 'manager', 'employee'], required: true },
-    departmentId: { type: String, required: true },
+    role: { type: String, enum: ['super_admin', 'employee'], required: true },
     designation: { type: String, default: '' },
-    managerId: { type: String, default: null },
-    managedDeptIds: { type: [String], default: [] },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     avatarColor: { type: String, default: '#2F56A6' },
     phone: { type: String, default: '' },
@@ -34,19 +30,21 @@ userSchema.index({ email: 1 }, { unique: true });
 userSchema.index({ empCode: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
 export const User = mongoose.model('User', userSchema);
 
-// ---------- Departments ----------
-const departmentSchema = new Schema(
+// ---------- One-time sign-in codes (one per user) ----------
+const loginCodeSchema = new Schema(
   {
-    _id: idField,
-    name: { type: String, required: true, trim: true },
-    code: { type: String, required: true, trim: true, uppercase: true },
-    headId: { type: String, default: null },
-    description: { type: String, default: '' },
+    _id: { type: String, required: true }, // user id
+    codeHash: { type: String, default: null },
+    guesses: { type: Number, default: 0 },
+    sentAt: { type: Date, required: true },
+    expiresAt: { type: Date, required: true },
+    windowStart: { type: Date, required: true }, // start of the hour that `sends` counts
+    sends: { type: Number, default: 0 },
   },
-  { ...opts, timestamps: true },
+  opts,
 );
-departmentSchema.index({ name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
-export const Department = mongoose.model('Department', departmentSchema);
+loginCodeSchema.index({ windowStart: 1 }, { expireAfterSeconds: 7200 });
+export const LoginCode = mongoose.model('LoginCode', loginCodeSchema);
 
 // ---------- Tickets ----------
 const attachmentSchema = new Schema(
@@ -105,8 +103,6 @@ const ticketSchema = new Schema(
     title: { type: String, required: true },
     description: { type: String, default: '' },
     instructions: { type: String, default: '' },
-    category: { type: String, required: true },
-    departmentId: { type: String, required: true },
     assigneeId: { type: String, required: true },
     assignedById: { type: String, required: true },
     priority: { type: String, enum: PRIORITIES, required: true },
@@ -131,7 +127,6 @@ const ticketSchema = new Schema(
 );
 ticketSchema.index({ ticketNo: 1 }, { unique: true });
 ticketSchema.index({ assigneeId: 1, status: 1 });
-ticketSchema.index({ departmentId: 1, status: 1 });
 ticketSchema.index({ assignedById: 1 });
 ticketSchema.index({ status: 1, dueDate: 1 });
 ticketSchema.index({ groupId: 1 });
@@ -155,6 +150,24 @@ const notificationSchema = new Schema(
 notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ userId: 1, read: 1 });
 export const Notification = mongoose.model('Notification', notificationSchema);
+
+// ---------- Direct messages ----------
+const messageSchema = new Schema(
+  {
+    _id: idField, // ObjectId hex: ids sort in the order messages were sent
+    pair: { type: String, required: true }, // both user ids, sorted: one key per conversation
+    fromId: { type: String, required: true },
+    toId: { type: String, required: true },
+    text: { type: String, required: true },
+    readAt: { type: Date, default: null },
+    createdAt: { type: Date, default: () => new Date() },
+  },
+  opts,
+);
+messageSchema.index({ pair: 1, _id: -1 });
+messageSchema.index({ fromId: 1, _id: -1 });
+messageSchema.index({ toId: 1, readAt: 1 });
+export const Message = mongoose.model('Message', messageSchema);
 
 // ---------- Drafts ----------
 const draftSchema = new Schema(
@@ -181,7 +194,6 @@ const settingsSchema = new Schema(
     ticketPrefix: { type: String, default: DEFAULT_SETTINGS.ticketPrefix },
     ticketPadding: { type: Number, default: DEFAULT_SETTINGS.ticketPadding },
     nextSeq: { type: Number, default: DEFAULT_SETTINGS.nextSeq },
-    categories: { type: [String], default: DEFAULT_SETTINGS.categories },
     priorities: {
       type: [{ _id: false, key: String, label: String, targetDays: Number }],
       default: DEFAULT_SETTINGS.priorities,

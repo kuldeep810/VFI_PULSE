@@ -4,9 +4,8 @@ import { api, ApiError } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button, Field, Input } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
-import { AuthLayout } from './Login';
 
-/** Password form used at first sign-in (forced) and from Settings → My profile. */
+/** Change your own password (Settings → My profile). */
 export function PasswordForm({ onDone, submitLabel = 'Update password' }: { onDone?: () => void; submitLabel?: string }) {
   const { setUser } = useAuth();
   const toast = useToast();
@@ -57,23 +56,5 @@ export function PasswordForm({ onDone, submitLabel = 'Update password' }: { onDo
         {submitLabel}
       </Button>
     </form>
-  );
-}
-
-export default function ChangePassword() {
-  const { user, logout } = useAuth();
-  return (
-    <AuthLayout>
-      <h2 className="text-[22px] font-semibold tracking-tight">Set a new password</h2>
-      <p className="mt-1 text-[13.5px] text-ink-500">
-        Welcome{user ? `, ${user.name.split(' ')[0]}` : ''}. You signed in with a temporary password — choose your own to continue.
-      </p>
-      <div className="mt-6">
-        <PasswordForm submitLabel="Save and continue" />
-      </div>
-      <button onClick={() => void logout()} className="mt-6 text-[12.5px] text-ink-500 hover:text-ink">
-        Sign out
-      </button>
-    </AuthLayout>
   );
 }

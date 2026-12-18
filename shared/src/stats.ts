@@ -1,12 +1,12 @@
 // Dashboard & report metrics — ported 1:1 from the prototype so every figure matches.
 import { PRIORITIES } from './constants';
 import { addDays, hoursBetween, isDueToday, isOverdue, parseYMD, toYMD } from './dates';
-import type { Department, Priority, Submission, Ticket, TicketStatus, User } from './types';
+import type { Priority, Submission, Ticket, TicketStatus, User } from './types';
 
 /** Fields the stats functions need (works on full tickets and list summaries). */
 export type StatTicket = Pick<
   Ticket,
-  'id' | 'status' | 'dueDate' | 'createdAt' | 'completedAt' | 'departmentId' | 'assigneeId' | 'priority'
+  'id' | 'status' | 'dueDate' | 'createdAt' | 'completedAt' | 'assigneeId' | 'priority'
 > & { submissions: Pick<Submission, 'decision' | 'submittedAt' | 'decidedAt' | 'decidedBy' | 'round'>[] };
 
 export const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
@@ -118,13 +118,7 @@ export function dailySeries(tickets: StatTicket[], r: Pick<Range, 'from' | 'to'>
   return out;
 }
 
-export const departmentStats = (tickets: StatTicket[], departments: Pick<Department, 'id' | 'name' | 'code'>[]) =>
-  departments.map((d) => {
-    const ts = tickets.filter((t) => t.departmentId === d.id);
-    return { id: d.id, name: d.name, code: d.code, ...statusCounts(ts), avgHours: avgCompletionHours(ts) };
-  });
-
-export const employeeStats = (tickets: StatTicket[], users: Pick<User, 'id' | 'name' | 'departmentId'>[]) =>
+export const employeeStats = (tickets: StatTicket[], users: Pick<User, 'id' | 'name'>[]) =>
   users.map((u) => {
     const ts = tickets.filter((t) => t.assigneeId === u.id);
     const done = ts.filter((t) => t.completedAt);
@@ -132,7 +126,6 @@ export const employeeStats = (tickets: StatTicket[], users: Pick<User, 'id' | 'n
       id: u.id,
       name: u.name,
       first: u.name.split(' ')[0],
-      departmentId: u.departmentId,
       ...statusCounts(ts),
       avgHours: avgCompletionHours(ts),
       onTimeRate: pct(done.filter(completedOnTime).length, done.length),

@@ -3,9 +3,10 @@ import { useState } from 'react';
 import { CheckCheck, CheckCircle2, ExternalLink, X, XCircle } from 'lucide-react';
 import { PRIORITIES, type Attachment, type Priority, type Ticket } from '@vfi/shared';
 import { api, formData } from '@/api/client';
-import { useLookup, useSettings, useTicket } from '@/api/hooks';
+import { useLookup, useTicket } from '@/api/hooks';
 import { cx, fmtDate, fmtDateTime, timeAgo } from '@/lib/format';
 import { paths, useGo } from '@/lib/nav';
+import { useSaved } from '@/lib/saved';
 import { PRIORITY_UI } from '@/lib/ui-meta';
 import { Avatar, Button, Field, FileDrop, FileList, Input, Modal, PriorityBadge, Select, Spinner, StatusBadge, Textarea } from './ui';
 import { useRun } from './ui/toast';
@@ -24,7 +25,7 @@ interface ModalProps {
 export function ProgressModal({ ticket, open, onClose, progress }: ModalProps & { progress: number }) {
   const run = useRun();
   const [value, setValue] = useState(progress);
-  const [note, setNote] = useState('');
+  const [note, setNote, clearNote] = useSaved(`progress.${ticket.id}`, '');
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
@@ -34,7 +35,7 @@ export function ProgressModal({ ticket, open, onClose, progress }: ModalProps & 
     });
     setBusy(false);
     if (ok) {
-      setNote('');
+      clearNote();
       onClose();
     }
   };
@@ -89,8 +90,8 @@ export function ProgressModal({ ticket, open, onClose, progress }: ModalProps & 
 // ---------------------------------------------------------------- Mark as done / resubmit
 export function SubmitModal({ ticket, open, onClose, onDone }: ModalProps) {
   const run = useRun();
-  const [note, setNote] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
+  const [note, setNote, clearNote] = useSaved(`submit.${ticket.id}`, '');
+  const [files, setFiles, clearFiles] = useSaved<File[]>(`submit-files.${ticket.id}`, [], { memoryOnly: true });
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -106,8 +107,8 @@ export function SubmitModal({ ticket, open, onClose, onDone }: ModalProps) {
     });
     setBusy(false);
     if (ok) {
-      setNote('');
-      setFiles([]);
+      clearNote();
+      clearFiles();
       setConfirmed(false);
       setError('');
       onClose();
@@ -155,7 +156,7 @@ export function SubmitModal({ ticket, open, onClose, onDone }: ModalProps) {
             }}
             className="mt-0.5 accent-[#2F56A6]"
           />
-          <span>I confirm this task is complete and ready for my manager's review. I won't be able to edit the submission while it is awaiting approval.</span>
+          <span>I confirm this task is complete and ready for review. I won't be able to edit the submission while it is awaiting approval.</span>
         </label>
         {error && note.trim() && <p className="text-[12.5px] text-red-600">{error}</p>}
       </div>
@@ -166,7 +167,7 @@ export function SubmitModal({ ticket, open, onClose, onDone }: ModalProps) {
 // ---------------------------------------------------------------- Approve
 export function ApproveModal({ ticket, open, onClose, onDone }: ModalProps) {
   const run = useRun();
-  const [remarks, setRemarks] = useState('');
+  const [remarks, setRemarks, clearRemarks] = useSaved(`approve.${ticket.id}`, '');
   const [busy, setBusy] = useState(false);
   const approve = async () => {
     setBusy(true);
@@ -176,7 +177,7 @@ export function ApproveModal({ ticket, open, onClose, onDone }: ModalProps) {
     });
     setBusy(false);
     if (ok) {
-      setRemarks('');
+      clearRemarks();
       onClose();
       onDone?.();
     }
@@ -206,8 +207,8 @@ export function ApproveModal({ ticket, open, onClose, onDone }: ModalProps) {
 // ---------------------------------------------------------------- Reject
 export function RejectModal({ ticket, open, onClose, onDone }: ModalProps) {
   const run = useRun();
-  const [reason, setReason] = useState('');
-  const [instructions, setInstructions] = useState('');
+  const [reason, setReason, clearReason] = useSaved(`reject.${ticket.id}`, '');
+  const [instructions, setInstructions, clearInstructions] = useSaved(`reject-instructions.${ticket.id}`, '');
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const short = reason.trim().length < 5;
@@ -221,8 +222,8 @@ export function RejectModal({ ticket, open, onClose, onDone }: ModalProps) {
     });
     setBusy(false);
     if (ok) {
-      setReason('');
-      setInstructions('');
+      clearReason();
+      clearInstructions();
       setTried(false);
       onClose();
       onDone?.();
@@ -259,7 +260,7 @@ export function RejectModal({ ticket, open, onClose, onDone }: ModalProps) {
 // ---------------------------------------------------------------- Upload files
 export function UploadModal({ ticket, open, onClose }: ModalProps) {
   const run = useRun();
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles, clearFiles] = useSaved<File[]>(`upload.${ticket.id}`, [], { memoryOnly: true });
   const [busy, setBusy] = useState(false);
   const upload = async () => {
     setBusy(true);
@@ -270,7 +271,7 @@ export function UploadModal({ ticket, open, onClose }: ModalProps) {
     });
     setBusy(false);
     if (ok) {
-      setFiles([]);
+      clearFiles();
       onClose();
     }
   };
@@ -298,18 +299,15 @@ export function UploadModal({ ticket, open, onClose }: ModalProps) {
 // ---------------------------------------------------------------- Edit ticket
 export function EditTicketModal({ ticket, open, onClose }: { ticket: Ticket; open: boolean; onClose: () => void }) {
   const run = useRun();
-  const settings = useSettings();
   const [busy, setBusy] = useState(false);
   const [f, setF] = useState({
     title: ticket.title,
     description: ticket.description,
     instructions: ticket.instructions ?? '',
     priority: ticket.priority,
-    category: ticket.category,
     startDate: ticket.startDate,
     dueDate: ticket.dueDate,
   });
-  const categories = settings.categories.includes(ticket.category) ? settings.categories : [ticket.category, ...settings.categories];
   const save = async () => {
     setBusy(true);
     const ok = await run(() => api.patch(`/tickets/${ticket.id}`, f), { title: 'Ticket updated', body: ticket.ticketNo });
@@ -342,19 +340,12 @@ export function EditTicketModal({ ticket, open, onClose }: { ticket: Ticket; ope
         <Field label="Additional instructions" className="sm:col-span-2">
           <Textarea value={f.instructions} onChange={(e) => setF({ ...f, instructions: e.target.value })} />
         </Field>
-        <Field label="Priority">
+        <Field label="Priority" className="sm:col-span-2">
           <Select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value as Priority })}>
             {PRIORITIES.map((p) => (
               <option key={p} value={p}>
                 {PRIORITY_UI[p].label}
               </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="Category">
-          <Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>
-            {categories.map((c) => (
-              <option key={c}>{c}</option>
             ))}
           </Select>
         </Field>
@@ -405,7 +396,7 @@ export function ReviewModal({ ticketId, onClose }: { ticketId: string | null; on
                 </div>
                 <h2 className="mt-1 text-[16px] font-semibold leading-snug">{t.title}</h2>
                 <p className="text-[12.5px] text-ink-500">
-                  {lk.userName(t.assigneeId)} · {lk.deptName(t.departmentId)} · round {last?.round}
+                  {lk.userName(t.assigneeId)} · round {last?.round}
                 </p>
               </div>
               <button onClick={onClose} className="p-1 text-ink-400 hover:text-ink" aria-label="Close">
