@@ -194,7 +194,7 @@ function NotificationsSection() {
           ))}
         </ul>
       </Card>
-      <Card title="What to notify me about" sub="Applies to both in-app and email">
+      <Card title="What to notify me about" sub="Applies to both in-app and email, unless it says email">
         <ul className="divide-y divide-stone-line">
           {NOTIFICATION_TYPES.map((n) => (
             <li key={n.key} className="flex items-center gap-3 py-2.5">

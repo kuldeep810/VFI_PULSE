@@ -34,6 +34,7 @@ const TYPE_UI: Record<NotificationType, [ComponentType<LucideProps>, string]> = 
   rejected: [XCircle, 'bg-red-50 text-red-700'],
   revision_requested: [RotateCcw, 'bg-orange-50 text-orange-700'],
   comment: [MessageSquare, 'bg-stone-soft text-ink-700'],
+  message: [MessageSquare, 'bg-stone-soft text-ink-700'],
 };
 
 const INVALIDATE = [['notifications']];
@@ -76,7 +77,7 @@ export default function Notifications() {
           <div className="w-48 py-2">
             <Select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type">
               <option value="">All types</option>
-              {NOTIFICATION_TYPES.map((n) => (
+              {NOTIFICATION_TYPES.filter((n) => !n.emailOnly).map((n) => (
                 <option key={n.key} value={n.key}>
                   {n.label}
                 </option>

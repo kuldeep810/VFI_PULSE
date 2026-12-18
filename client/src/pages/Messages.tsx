@@ -1,13 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ChevronLeft, MessageSquare, Send } from 'lucide-react';
+import { Ban, Check, ChevronLeft, MessageSquare, Pencil, Send, Trash2, X } from 'lucide-react';
 import { ROLE_LABELS, toYMD, todayYMD, type Conversation, type DirectMessage, type User } from '@vfi/shared';
 import { api } from '@/api/client';
 import { useConversations, useLookup, useThread, useUsers } from '@/api/hooks';
 import { useMe } from '@/auth/AuthContext';
-import { Avatar, Button, EmptyState, SearchInput, Spinner } from '@/components/ui';
+import { Avatar, Button, ConfirmDialog, EmptyState, SearchInput, Spinner } from '@/components/ui';
 import { useRun } from '@/components/ui/toast';
-import { cx, fmtDate, timeAgo } from '@/lib/format';
+import { cx, fmtDate, fmtDateTime, timeAgo } from '@/lib/format';
 import { paths } from '@/lib/nav';
 import { useSaved } from '@/lib/saved';
 
@@ -71,7 +71,7 @@ function PeopleList({ activeId }: { activeId?: string }) {
           <>
             {chats.length > 0 && <ListHeading>Chats</ListHeading>}
             {chats.map(({ c, user }) => (
-              <PersonRow key={user.id} user={user} active={user.id === activeId} conversation={c} sub={`${c.last.fromId === me.id ? 'You: ' : ''}${c.last.text}`} />
+              <PersonRow key={user.id} user={user} active={user.id === activeId} conversation={c} sub={`${c.last.fromId === me.id ? 'You: ' : ''}${c.last.deletedAt ? 'Message deleted' : c.last.text}`} />
             ))}
             {people.length > 0 && <ListHeading>{chats.length > 0 ? 'Other people' : 'People'}</ListHeading>}
             {people.map((u) => (
@@ -126,6 +126,8 @@ function Thread({ peerId }: { peerId: string }) {
   const { data, isLoading, error, hasNextPage, isFetchingNextPage, fetchNextPage } = useThread(peerId);
   const messages = useMemo(() => [...(data?.pages ?? [])].reverse().flatMap((p) => p.messages), [data]);
   const [text, setText, clearText] = useSaved(`message.${peerId}`, '');
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null); // the unsent draft is kept meanwhile
+  const [deleting, setDeleting] = useState<DirectMessage | null>(null);
   const [sending, setSending] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -155,20 +157,45 @@ function Thread({ peerId }: { peerId: string }) {
     return () => document.removeEventListener('visibilitychange', mark);
   }, [unread, lastId, peerId]);
 
+  const refreshChat = [['thread', peerId], ['conversations']];
   const send = async () => {
     const body = text.trim();
     if (!body || sending) return;
     setSending(true);
     atBottom.current = true;
-    const ok = await run(() => api.post<{ message: DirectMessage }>(`/messages/${peerId}`, { text: body }), undefined, [['thread', peerId], ['conversations']]);
+    const ok = await run(() => api.post<{ message: DirectMessage }>(`/messages/${peerId}`, { text: body }), undefined, refreshChat);
     setSending(false);
     if (ok) clearText();
     input.current?.focus();
   };
+  const startEdit = (m: DirectMessage) => {
+    setEditing({ id: m.id, text: m.text });
+    input.current?.focus();
+  };
+  const saveEdit = async () => {
+    const body = editing?.text.trim();
+    if (!editing || !body || sending) return;
+    setSending(true);
+    const ok = await run(() => api.patch(`/messages/${peerId}/${editing.id}`, { text: body }), undefined, refreshChat);
+    setSending(false);
+    if (ok) setEditing(null);
+    input.current?.focus();
+  };
+  const remove = async (m: DirectMessage) => {
+    setDeleting(null);
+    if (editing?.id === m.id) setEditing(null);
+    await run(() => api.del(`/messages/${peerId}/${m.id}`), undefined, refreshChat);
+  };
+  const value = editing ? editing.text : text;
+  const submit = () => void (editing ? saveEdit() : send());
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && editing) {
+      e.preventDefault();
+      setEditing(null);
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      void send();
+      submit();
     }
   };
   const loadOlder = () => {
@@ -232,41 +259,94 @@ function Thread({ peerId }: { peerId: string }) {
               return (
                 <Fragment key={m.id}>
                   {newDay && <div className="my-3 text-center text-[11.5px] text-ink-400">{dayLabel(m.createdAt)}</div>}
-                  <div className={cx('flex', mine ? 'justify-end' : 'justify-start', !newDay && prev.fromId === m.fromId ? 'mt-1' : 'mt-2.5')}>
-                    <div className={cx('max-w-[85%] rounded-lg px-3 py-2 sm:max-w-[70%]', mine ? 'bg-accent text-white' : 'border border-stone-line bg-white text-ink')}>
-                      <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">{m.text}</p>
-                      <p className={cx('mt-0.5 text-right text-[10.5px]', mine ? 'text-white/75' : 'text-ink-400')}>{clock(m.createdAt)}</p>
-                    </div>
+                  <div className={cx('group flex', mine ? 'justify-end' : 'justify-start', !newDay && prev.fromId === m.fromId ? 'mt-1' : 'mt-2.5')}>
+                    {mine && !m.deletedAt && (
+                      <span className="mr-1 flex shrink-0 items-center self-center text-ink-400 focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0">
+                        {peer.status === 'active' && (
+                          <button type="button" onClick={() => startEdit(m)} className="rounded p-1.5 hover:bg-stone-soft hover:text-ink" aria-label="Edit message" title="Edit">
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button type="button" onClick={() => setDeleting(m)} className="rounded p-1.5 hover:bg-stone-soft hover:text-red-600" aria-label="Delete message" title="Delete">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
+                    )}
+                    {m.deletedAt ? (
+                      <div className="flex items-center gap-1.5 rounded-lg border border-dashed border-ink-300 px-3 py-2 text-[12.5px] italic text-ink-500">
+                        <Ban className="h-3.5 w-3.5 shrink-0" />
+                        {mine ? 'You deleted this message' : 'This message was deleted'}
+                        <span className="text-[10.5px] not-italic">{clock(m.createdAt)}</span>
+                      </div>
+                    ) : (
+                      <div
+                        className={cx(
+                          'max-w-[80%] rounded-lg px-3 py-2 sm:max-w-[70%]',
+                          mine ? 'bg-accent text-white' : 'border border-stone-line bg-white text-ink',
+                          editing?.id === m.id && 'ring-2 ring-amber-400 ring-offset-2 ring-offset-ivory-50',
+                        )}
+                      >
+                        <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">{m.text}</p>
+                        <p className={cx('mt-0.5 flex items-center justify-end gap-1 text-[10.5px]', mine ? 'text-white/75' : 'text-ink-400')}>
+                          {m.editedAt && (
+                            <span className={cx('inline-flex items-center gap-0.5 rounded px-1 font-medium', mine ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-800')} title={`Edited ${fmtDateTime(m.editedAt)}`}>
+                              <Pencil className="h-2.5 w-2.5" />
+                              Edited
+                            </span>
+                          )}
+                          {clock(m.createdAt)}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </Fragment>
               );
             })}
-            {last.fromId === me.id && <p className="mt-1 text-right text-[11px] text-ink-400">{last.readAt ? 'Seen' : 'Sent'}</p>}
+            {last.fromId === me.id && !last.deletedAt && <p className="mt-1 text-right text-[11px] text-ink-400">{last.readAt ? 'Seen' : 'Sent'}</p>}
           </>
         )}
       </div>
 
+      {editing && (
+        <div className="flex items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[12.5px] text-amber-900">
+          <Pencil className="h-3.5 w-3.5 shrink-0" />
+          <span className="flex-1">Editing your message</span>
+          <button type="button" onClick={() => setEditing(null)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-amber-100">
+            <X className="h-3.5 w-3.5" />
+            Cancel
+          </button>
+        </div>
+      )}
+      <ConfirmDialog
+        open={!!deleting}
+        onClose={() => setDeleting(null)}
+        onConfirm={() => deleting && void remove(deleting)}
+        title="Delete this message?"
+        confirmLabel="Delete"
+        danger
+        body={`It will be removed for both of you. ${peer.name.split(' ')[0]} will see that a message was deleted, but not what it said.`}
+      />
       {peer.status === 'active' ? (
         <form
           className="flex items-end gap-2 border-t border-stone-line p-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void send();
+            submit();
           }}
         >
           <textarea
             ref={input}
-            rows={Math.min(5, Math.max(1, text.split('\n').length))}
-            value={text}
+            rows={Math.min(5, Math.max(1, value.split('\n').length))}
+            value={value}
             maxLength={4000}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => (editing ? setEditing({ ...editing, text: e.target.value }) : setText(e.target.value))}
             onKeyDown={onKey}
             placeholder={`Message ${peer.name.split(' ')[0]}…`}
-            aria-label={`Message ${peer.name}`}
+            aria-label={editing ? 'Edit message' : `Message ${peer.name}`}
             className="min-h-[36px] flex-1 resize-none rounded-md border border-stone-line bg-white px-3 py-[7px] text-[13.5px] leading-[20px] placeholder:text-ink-400 focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/15"
           />
-          <Button type="submit" variant="primary" icon={Send} loading={sending} disabled={!text.trim()}>
-            Send
+          <Button type="submit" variant="primary" icon={editing ? Check : Send} loading={sending} disabled={!value.trim()}>
+            {editing ? 'Save' : 'Send'}
           </Button>
         </form>
       ) : (

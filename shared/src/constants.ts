@@ -35,7 +35,7 @@ export const PRIORITY_META: Record<Priority, { label: string; rank: number; char
   urgent: { label: 'Urgent', rank: 3, chart: '#C8423B' },
 };
 
-export const NOTIFICATION_TYPES: { key: NotificationType; label: string; desc: string }[] = [
+export const NOTIFICATION_TYPES: { key: NotificationType; label: string; desc: string; emailOnly?: boolean }[] = [
   { key: 'assigned', label: 'New task assigned', desc: 'When a ticket is assigned to you' },
   { key: 'due_soon', label: 'Deadline approaching', desc: 'When a ticket is due within the alert window' },
   { key: 'overdue', label: 'Task overdue', desc: 'When a ticket passes its due date' },
@@ -45,6 +45,7 @@ export const NOTIFICATION_TYPES: { key: NotificationType; label: string; desc: s
   { key: 'rejected', label: 'Work rejected', desc: 'When your submission is returned' },
   { key: 'revision_requested', label: 'Revision requested', desc: 'Revision instructions for your submission' },
   { key: 'comment', label: 'New comment', desc: 'When someone comments on your ticket' },
+  { key: 'message', label: 'Unread messages', desc: 'An email when messages wait unread for 30 minutes, at most once every 2 hours', emailOnly: true },
 ];
 
 export const DEFAULT_PRIORITIES: PrioritySetting[] = [

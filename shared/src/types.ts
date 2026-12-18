@@ -9,6 +9,7 @@ export type TicketStatus = 'new' | 'in_progress' | 'awaiting_approval' | 'revisi
 export type DisplayStatus = TicketStatus | 'overdue';
 export type Priority = 'low' | 'medium' | 'high' | 'urgent';
 export type NotificationType =
+  | 'message'
   | 'assigned'
   | 'due_soon'
   | 'overdue'
@@ -162,6 +163,9 @@ export interface DirectMessage {
   text: string;
   readAt: string | null;
   createdAt: string;
+  editedAt?: string | null;
+  /** Set when the sender deleted it. The text is erased; a "deleted" marker stays. */
+  deletedAt?: string | null;
 }
 
 /** One row in the Messages list: the other person, the latest message and my unread count. */

@@ -3,15 +3,15 @@
 import { Router } from 'express';
 import { messageSchema, type Conversation, type DirectMessage } from '@vfi/shared';
 import { Message, User } from '../db/models';
-import { badRequest, notFound, parse, toDTO } from '../lib/http';
+import { badRequest, forbidden, notFound, parse, toDTO } from '../lib/http';
 import { me } from '../middleware/auth';
-import { emitMessage, emitMessagesRead } from '../realtime/socket';
+import { emitMessage, emitMessageChanged, emitMessagesRead } from '../realtime/socket';
 
 export const messagesRouter = Router();
 
 const PAGE_SIZE = 50;
 const pairKey = (a: string, b: string) => [a, b].sort().join(':');
-const VISIBLE = { pair: 0 } as const;
+const VISIBLE = { pair: 0, emailedAt: 0 } as const;
 
 /** My conversations, most recent first. */
 messagesRouter.get('/', async (req, res) => {
@@ -23,7 +23,7 @@ messagesRouter.get('/', async (req, res) => {
       $group: {
         _id: '$pair',
         last: { $first: '$$ROOT' },
-        unread: { $sum: { $cond: [{ $and: [{ $eq: ['$toId', id] }, { $eq: ['$readAt', null] }] }, 1, 0] } },
+        unread: { $sum: { $cond: [{ $and: [{ $eq: ['$toId', id] }, { $eq: ['$readAt', null] }, { $eq: [{ $ifNull: ['$deletedAt', null] }, null] }] }, 1, 0] } },
       },
     },
     { $sort: { 'last._id': -1 } },
@@ -58,8 +58,37 @@ messagesRouter.post('/:userId', async (req, res) => {
   if (to.status !== 'active') throw badRequest('This account is inactive and cannot receive messages');
   const doc = (await Message.create({ pair: pairKey(fromId, toId), fromId, toId, text })).toObject();
   emitMessage(doc);
-  const { pair: _pair, ...message } = doc;
+  const { pair: _pair, emailedAt: _emailed, ...message } = doc;
   res.status(201).json({ message: toDTO(message) });
+});
+
+/** Only the sender can change a message, and not once it is deleted. Returns the updated message. */
+async function changeOwnMessage(myId: string, peerId: string, messageId: string, change: Record<string, unknown>) {
+  const updated = await Message.findOneAndUpdate(
+    { _id: messageId, pair: pairKey(myId, peerId), fromId: myId, deletedAt: null },
+    { $set: change },
+    { returnDocument: 'after', projection: VISIBLE, lean: true },
+  );
+  if (!updated) {
+    const theirs = await Message.exists({ _id: messageId, pair: pairKey(myId, peerId), fromId: peerId });
+    throw theirs ? forbidden('You can only change your own messages') : notFound('This message has been deleted');
+  }
+  emitMessageChanged(myId, peerId);
+  return toDTO<DirectMessage>(updated);
+}
+
+messagesRouter.patch('/:userId/:messageId', async (req, res) => {
+  const { text } = parse(messageSchema, req.body);
+  const [myId, peerId, messageId] = [me(req).id, String(req.params.userId), String(req.params.messageId)];
+  const same = await Message.findOne({ _id: messageId, pair: pairKey(myId, peerId), fromId: myId, deletedAt: null, text }, VISIBLE).lean();
+  // Saving without changing anything does not mark it as edited.
+  res.json({ message: same ? toDTO(same) : await changeOwnMessage(myId, peerId, messageId, { text, editedAt: new Date() }) });
+});
+
+/** Delete for both people: the text is erased and a "message deleted" marker stays. */
+messagesRouter.delete('/:userId/:messageId', async (req, res) => {
+  const message = await changeOwnMessage(me(req).id, String(req.params.userId), String(req.params.messageId), { text: '', deletedAt: new Date() });
+  res.json({ message });
 });
 
 /** Mark everything this person sent me as read. */

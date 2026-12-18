@@ -7,6 +7,7 @@ import { addDays, toYMD } from '@vfi/shared';
 import { createApp } from '../src/app';
 import { LoginCode, Message, Notification, SettingsModel, Ticket, User } from '../src/db/models';
 import { sendCredentialsMail, setMailSender, type Mail } from '../src/services/mail.service';
+import { runUnreadMessageCheck } from '../src/services/message-mail.service';
 import { runDueDateCheck } from '../src/services/ticket.service';
 
 let mongo: MongoMemoryServer;
@@ -413,6 +414,75 @@ describe('direct messages', () => {
       before = r.body.messages[0].id;
     }
     expect(all).toEqual(Array.from({ length: 120 }, (_, i) => `m${i + 1}`));
+  });
+
+  it('lets only the sender edit, and marks the message as edited', async () => {
+    const a = await login('emp1');
+    const b = await login('emp3');
+    const { id } = (await a.post(`/api/messages/${ids.emp3}`).send({ text: 'Helo' })).body.message;
+    const url = `/api/messages/${ids.emp3}/${id}`;
+    expect((await a.patch(url).send({ text: 'Helo' })).body.message.editedAt).toBeNull();
+    const edited = await a.patch(url).send({ text: 'Hello' });
+    expect(edited.body.message).toMatchObject({ text: 'Hello', readAt: null });
+    expect(edited.body.message.editedAt).toBeTruthy();
+    expect(edited.body.message.emailedAt).toBeUndefined();
+    expect((await a.patch(url).send({ text: '  ' })).status).toBe(400);
+    expect((await b.patch(`/api/messages/${ids.emp1}/${id}`).send({ text: 'x' })).status).toBe(403);
+    expect((await b.delete(`/api/messages/${ids.emp1}/${id}`)).status).toBe(403);
+    const admin = await login('admin');
+    for (const peer of [ids.emp1, ids.emp3]) expect((await admin.patch(`/api/messages/${peer}/${id}`).send({ text: 'x' })).status).toBe(404);
+    expect((await b.get(`/api/messages/${ids.emp1}`)).body.messages[0].text).toBe('Hello');
+  });
+
+  it('erases a deleted message for both people and leaves a marker', async () => {
+    const a = await login('emp1');
+    const b = await login('emp3');
+    const { id } = (await a.post(`/api/messages/${ids.emp3}`).send({ text: 'Oops secret' })).body.message;
+    expect((await a.delete(`/api/messages/${ids.emp3}/${id}`)).status).toBe(200);
+    const [m] = (await b.get(`/api/messages/${ids.emp1}`)).body.messages;
+    expect(m).toMatchObject({ id, text: '' });
+    expect(m.deletedAt).toBeTruthy();
+    expect((await b.get('/api/messages')).body.conversations[0].unread).toBe(0);
+    expect(JSON.stringify(await Message.findById(id).lean())).not.toContain('secret');
+    expect((await a.patch(`/api/messages/${ids.emp3}/${id}`).send({ text: 'back' })).status).toBe(404);
+    expect((await a.delete(`/api/messages/${ids.emp3}/${id}`)).status).toBe(404);
+  });
+
+  it('emails about unread messages once, at most every two hours', async () => {
+    const a = await login('emp1');
+    const boss = await login('boss');
+    const at = (min: number) => new Date(Date.now() + min * 60_000);
+    const unreadMails = () => mailsTo('emp3').filter((s) => s.includes('unread'));
+    await a.post(`/api/messages/${ids.emp3}`).send({ text: 'secret one' });
+    const two = (await a.post(`/api/messages/${ids.emp3}`).send({ text: 'two' })).body.message;
+    expect(await runUnreadMessageCheck(at(10))).toBe(0); // too soon
+    expect(await runUnreadMessageCheck(at(31))).toBe(1);
+    expect(unreadMails()).toEqual(['You have 2 unread messages from Emp1 Person']);
+    expect(mails.at(-1)!.text + mails.at(-1)!.html).not.toContain('secret');
+    expect(await runUnreadMessageCheck(at(400))).toBe(0); // nothing new, so no nagging
+
+    // New message within two hours of that email: held back, then one email covers everything unread.
+    await boss.post(`/api/messages/${ids.emp3}`).send({ text: 'three' });
+    await a.delete(`/api/messages/${ids.emp3}/${two.id}`);
+    expect(await runUnreadMessageCheck(at(90))).toBe(0);
+    expect(await runUnreadMessageCheck(at(152))).toBe(1);
+    expect(unreadMails()[1]).toBe('You have 2 unread messages');
+  });
+
+  it('sends no unread email if read, switched off, inactive or email is not set up', async () => {
+    const a = await login('emp1');
+    const later = () => new Date(Date.now() + 31 * 60_000);
+    for (const key of ['emp2', 'emp3', 'boss']) await a.post(`/api/messages/${ids[key]}`).send({ text: 'hi' });
+    await (await login('emp3')).post(`/api/messages/${ids.emp1}/read`);
+    const pref = await (await login('boss')).patch('/api/auth/me/notification-prefs').send({ type: 'message', enabled: false });
+    expect(pref.status).toBe(200);
+    await User.updateOne({ _id: ids.emp2 }, { status: 'inactive' });
+    expect(await runUnreadMessageCheck(later())).toBe(0);
+    await User.updateOne({ _id: ids.emp2 }, { status: 'active' });
+    setMailSender(null);
+    expect(await runUnreadMessageCheck(later())).toBe(0);
+    setMailSender(async (m) => mails.push(m));
+    expect(await runUnreadMessageCheck(later())).toBe(1); // nothing was lost while email was off
   });
 });
 

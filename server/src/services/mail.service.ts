@@ -142,7 +142,7 @@ ${blocks
   .map(
     (x) => `<div style="border-top:1px solid #e6e1d9;padding:16px 0">
 ${x.title ? `<p style="margin:0 0 8px;font-weight:bold">${esc(x.title)}</p>` : ''}
-<table style="font-size:13px;border-collapse:collapse">${x.rows.map(([k, v]) => `<tr><td style="padding:2px 16px 2px 0;color:#6b6862">${k}</td><td style="padding:2px 0">${esc(v)}</td></tr>`).join('')}</table>
+<table style="font-size:13px;border-collapse:collapse">${x.rows.map(([k, v]) => `<tr><td style="padding:2px 16px 2px 0;color:#6b6862">${esc(k)}</td><td style="padding:2px 0">${esc(v)}</td></tr>`).join('')}</table>
 <p style="margin:14px 0 0"><a href="${esc(x.url)}" style="background:#2f56a6;color:#fff;text-decoration:none;padding:9px 16px;border-radius:6px;display:inline-block">${x.button}</a></p>
 </div>`,
   )
@@ -181,6 +181,20 @@ export function sendLoginCodeMail(to: Recipient, code: string, minutes: number) 
     footer: 'If you did not ask for this code, ignore this email and do not share the code with anyone.',
   });
   deliver({ to: to.email, subject: 'Your VFI Pulse sign-in code', ...body }, true);
+}
+
+/** Says who wrote and how many, never the message text: conversations stay inside the app. */
+export function sendUnreadMessagesMail(to: Recipient, from: { id: string; name: string; count: number }[]) {
+  const total = from.reduce((n, f) => n + f.count, 0);
+  const messages = (n: number) => `${n} unread message${n === 1 ? '' : 's'}`;
+  const heading = `You have ${messages(total)}`;
+  const body = compose(to.name, {
+    heading,
+    message: from.length === 1 ? `${from[0].name} is waiting for you in VFI Pulse.` : `${from.length} people are waiting for you in VFI Pulse.`,
+    blocks: [{ rows: from.map((f) => [f.name, messages(f.count)]), url: `${appUrl()}/messages${from.length === 1 ? `/${from[0].id}` : ''}`, button: 'Open messages' }],
+    footer: 'Sent at most once every 2 hours. You can turn this off in Settings → Notification preferences.',
+  });
+  deliver({ to: to.email, subject: oneLine(from.length === 1 ? `${heading} from ${from[0].name}` : heading), ...body });
 }
 
 interface TicketMail {

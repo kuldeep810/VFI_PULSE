@@ -43,6 +43,7 @@ export function useRealtime() {
       toast({ kind: 'info', title: from ? `Message from ${from}` : 'New message', body: preview });
     });
     socket.on('message:read', ({ peerId }: { peerId: string }) => refreshChat(peerId));
+    socket.on('message:changed', ({ peerId }: { peerId: string }) => refreshChat(peerId));
     socket.on('directory:changed', () => {
       void qc.invalidateQueries({ queryKey: qk.users });
       void qc.invalidateQueries({ queryKey: qk.settings });

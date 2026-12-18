@@ -160,6 +160,9 @@ const messageSchema = new Schema(
     toId: { type: String, required: true },
     text: { type: String, required: true },
     readAt: { type: Date, default: null },
+    editedAt: { type: Date, default: null },
+    deletedAt: { type: Date, default: null },
+    emailedAt: { type: Date, default: null }, // included in an "unread messages" email
     createdAt: { type: Date, default: () => new Date() },
   },
   opts,
@@ -167,6 +170,8 @@ const messageSchema = new Schema(
 messageSchema.index({ pair: 1, _id: -1 });
 messageSchema.index({ fromId: 1, _id: -1 });
 messageSchema.index({ toId: 1, readAt: 1 });
+messageSchema.index({ toId: 1, emailedAt: 1 });
+messageSchema.index({ readAt: 1, createdAt: 1 });
 export const Message = mongoose.model('Message', messageSchema);
 
 // ---------- Drafts ----------

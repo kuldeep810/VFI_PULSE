@@ -64,6 +64,13 @@ export function emitMessage(m: { fromId: string; toId: string; text: string }) {
   io.to(rooms.user(m.fromId)).emit('message:new', { peerId: m.toId, incoming: false, preview }); // sender's other tabs
 }
 
+/** A message was edited or deleted: both people refresh the conversation. */
+export function emitMessageChanged(a: string, b: string) {
+  if (!io) return;
+  io.to(rooms.user(a)).emit('message:changed', { peerId: b });
+  io.to(rooms.user(b)).emit('message:changed', { peerId: a });
+}
+
 /** `readerId` read the messages from `peerId`: clears badges for one, shows "Seen" to the other. */
 export function emitMessagesRead(readerId: string, peerId: string) {
   if (!io) return;
